@@ -46,7 +46,7 @@ Two additional lawyer accounts were used during previous backend testing.
 Open PowerShell and run:
 
 ```powershell
-cd E:\MyProjects\lawccheck\backend
+cd E:\MyProjects\lawccheck-backend\backend
 .\.venv\Scripts\Activate.ps1
 python manage.py runserver
 ```
@@ -384,6 +384,10 @@ Endpoint:
 - Retrieve notifications using both lawyer accounts.
 - Verify unread and read notification filtering.
 - Verify unread notification counts separately.
+- Create a temporary notification through the API and verify it is assigned to the authenticated lawyer.
+- Mark an individual notification as read using PATCH.
+- Verify `mark_all_read/` updates unread notifications and returns the correct `updated_count`.
+- Verify the unread count after marking notifications as read.
 - Try accessing another lawyer's notification ID.
 - Try updating another lawyer's notification.
 - Try deleting another lawyer's notification.
@@ -395,8 +399,12 @@ Endpoint:
 **Expected result:** Notifications must remain isolated between lawyers. Reminder notifications must be generated at the correct intervals without duplicates.
 
 - [x] Notification listing, retrieval, read/unread filtering, and unread counts work.
-- [x] Notification access, update, and delete isolation works for both lawyers.
-- [x] Notifications are generated for hearings 7, 3 and 1 days before; duplicate prevention tested.
+- [x] Individual notification read status updates successfully using PATCH.
+- [x] Notification creation works; the authenticated lawyer is assigned automatically.
+- [x] `mark_all_read/` marks unread notifications as read and returns the correct updated count.
+- [x] Final unread-count verification returned zero after the mark-all-read test.
+- [ ] Cross-lawyer notification update and delete isolation re-tested in this worktree.
+- [ ] Notifications are generated for hearings 7, 3 and 1 days before; duplicate prevention tested.
 
 ### 7.6 Test Results Record
 
@@ -415,7 +423,7 @@ Record the results after performing the tests.
 
 Use these result labels:
 
-- PASS — Expected security behavior confirmed.
+- PASS - Expected security behavior confirmed.
 - FAIL — Unexpected access or behavior observed.
 - NOT TESTED — Test has not been performed.
 
@@ -429,6 +437,7 @@ Verify the following scenarios:
 | Request protected endpoint with valid access token | Request accepted |
 | Request with expired access token | 401 Unauthorized |
 | Refresh using a valid refresh token | New access token returned |
+| Refresh without supplying a refresh token | Rejected with a required-field validation error |
 | Logout using a valid refresh token | Successful logout |
 | Use another lawyer's access token | Only that lawyer's own data is accessible |
 
@@ -452,9 +461,12 @@ Use this checklist before considering backend testing complete.
 - [x] Task CRUD operations work (create, list, retrieve, PUT, PATCH, delete, lawyer data isolation, and cross-lawyer case assignment protection tested).
 - [x] Document CRUD operations work (upload, list, retrieve, PUT, PATCH, delete, download, and lawyer data isolation tested).
 - [x] Notification listing and retrieval work.
+- [x] Notification creation, individual read update, mark-all-read, and unread-count verification work.
 
 ### Security
-- [x] Unauthenticated requests are rejected (tested for Client, Case, Hearing, Task and Document APIs).
+- [x] Unauthenticated requests are rejected (tested for Client, Case, Hearing, Task, Document and Notification APIs).
+- [x] Unauthenticated profile, password change, phone-change request, phone-change verification, and logout requests are rejected with HTTP 401.
+- [x] Token refresh without a refresh token is rejected with the expected required-field validation error.
 - [x] Second Lawyer can access only their own records (tested across all six resource types).
 - [x] Test Lawyer can access only their own records (tested across all six resource types).
 - [x] Cross-lawyer record access is rejected.
@@ -503,4 +515,4 @@ For endpoint details, request fields and response formats, refer to:
 
 **Purpose:** Development, API verification and security testing
 
-**Status:** Testing procedures documented; execution results must be recorded separately.
+**Status:** Testing procedures and selected execution results documented; remaining tests must be completed and recorded separately.
