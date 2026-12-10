@@ -11,6 +11,7 @@ import '../../widgets/app_button.dart';
 /// The screen pops with this object: `Navigator.pop(context, data)`.
 /// Your backend dev can map it straight to an API request / DB row.
 class CaseFormData {
+  final int clientId;
   final String caseName;
   final String caseNumber;
   final String client;
@@ -28,6 +29,7 @@ class CaseFormData {
   final List<String> attachments; // file names of the checked PDFs
 
   const CaseFormData({
+    required this.clientId,
     required this.caseName,
     required this.caseNumber,
     required this.client,
@@ -135,7 +137,12 @@ BoxDecoration _fieldDecoration({bool hasError = false}) {
 // --------------------------------------------------
 
 class AddCaseScreen extends StatefulWidget {
-  const AddCaseScreen({super.key});
+  final List<Map<String, dynamic>> clients;
+
+  const AddCaseScreen({
+    super.key,
+    required this.clients,
+  });
 
   @override
   State<AddCaseScreen> createState() => _AddCaseScreenState();
@@ -143,11 +150,16 @@ class AddCaseScreen extends StatefulWidget {
 
 class _AddCaseScreenState extends State<AddCaseScreen> {
   // Replace with real clients from your repository / provider later.
-  static const List<String> _clients = [
-    'Rafiq Rahman',
-    'Nusrat Traders Ltd',
-    'Sabina Akter',
-  ];
+  int? _clientId;
+
+  List<String> get _clientOptions => widget.clients
+    .map((client) => client['id'].toString())
+    .toList();
+
+  Map<String, String> get _clientOptionLabels => {
+        for (final client in widget.clients)
+          client['id'].toString(): client['full_name'].toString(),
+      };
 
   // Text controllers
   final _nameCtrl = TextEditingController();
@@ -244,20 +256,28 @@ class _AddCaseScreenState extends State<AddCaseScreen> {
   }
 
   Future<void> _pickClient() async {
-    FocusScope.of(context).unfocus();
-    final value = await _showOptionSheet(
-      title: 'Select client',
-      options: _clients,
-      selected: _client,
-    );
-    if (!mounted || value == null) return;
+  FocusScope.of(context).unfocus();
 
-    setState(() {
-      _client = value;
-      _clientError = null;
-      _isDirty = true;
-    });
-  }
+  final value = await _showOptionSheet(
+    title: 'Select client',
+    options: _clientOptions,
+    selected: _clientId?.toString(),
+    displayOptions: _clientOptionLabels,
+  );
+
+  if (!mounted || value == null) return;
+
+  final selectedClient = widget.clients.firstWhere(
+    (client) => client['id'].toString() == value,
+  );
+
+  setState(() {
+    _client = selectedClient['full_name'].toString();
+    _clientId = selectedClient['id'] as int;
+    _clientError = null;
+    _isDirty = true;
+  });
+}
 
   Future<void> _pickStatus() async {
     FocusScope.of(context).unfocus();
@@ -327,24 +347,26 @@ class _AddCaseScreenState extends State<AddCaseScreen> {
   }
 
   Future<String?> _showOptionSheet({
-    required String title,
-    required List<String> options,
-    String? selected,
-  }) {
-    return showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: AppColors.surface,
-      showDragHandle: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (context) => _OptionSheet(
-        title: title,
-        options: options,
-        selected: selected,
-      ),
-    );
-  }
+  required String title,
+  required List<String> options,
+  String? selected,
+  Map<String, String>? displayOptions,
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    backgroundColor: AppColors.surface,
+    showDragHandle: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+    ),
+    builder: (context) => _OptionSheet(
+      title: title,
+      options: options,
+      selected: selected,
+      displayOptions: displayOptions,
+    ),
+  );
+}
 
   // ------------------------------------------------
   // Attachments
@@ -390,7 +412,9 @@ class _AddCaseScreenState extends State<AddCaseScreen> {
     final numberError = _numberCtrl.text.trim().isEmpty
         ? 'Enter a case number or reference'
         : null;
-    final clientError = _client == null ? 'Select a client' : null;
+    final clientError = _client == null || _clientId == null
+    ? 'Select a client'
+    : null;
     final hearingError = (_hearingTime != null && _hearingDate == null)
         ? 'Pick a date for this time'
         : null;
@@ -429,6 +453,7 @@ class _AddCaseScreenState extends State<AddCaseScreen> {
 
   CaseFormData _buildFormData() {
     return CaseFormData(
+      clientId: _clientId!,
       caseName: _nameCtrl.text.trim(),
       caseNumber: _numberCtrl.text.trim(),
       client: _client!,
@@ -896,8 +921,10 @@ class _OptionSheet extends StatelessWidget {
   final String title;
   final List<String> options;
   final String? selected;
+  final Map<String, String>? displayOptions;
 
   const _OptionSheet({
+    this.displayOptions,
     required this.title,
     required this.options,
     required this.selected,
@@ -942,7 +969,7 @@ class _OptionSheet extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            option,
+                            displayOptions?[option] ?? option,
                             style: TextStyle(
                               color: AppColors.textDark,
                               fontSize: 15,

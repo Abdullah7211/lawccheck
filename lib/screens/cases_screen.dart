@@ -1,10 +1,12 @@
+
 import 'package:material_ui/material_ui.dart';
 
-import 'forms/add_case_screen.dart';
+import '../services/cases_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/app_button.dart';
 import '../widgets/app_bottom_nav.dart';
 import 'details/case_details_screen.dart';
+import 'forms/add_case_screen.dart';
 
 // --------------------------------------------------
 // DATA
@@ -23,6 +25,8 @@ enum _CaseStatus {
 }
 
 class _CaseItem {
+  final int id;
+  final Map<String, dynamic> caseData;
   final String title;
   final String caseNumber;
   final String client;
@@ -30,6 +34,8 @@ class _CaseItem {
   final String nextHearing;
 
   const _CaseItem({
+    required this.id,
+    required this.caseData,
     required this.title,
     required this.caseNumber,
     required this.client,
@@ -50,48 +56,85 @@ class CasesScreen extends StatefulWidget {
 }
 
 class _CasesScreenState extends State<CasesScreen> {
-  // Replace with real data from your repository / provider later.
-  static const List<_CaseItem> _allCases = [
-    _CaseItem(
-      title: 'Rahman vs Karim',
-      caseNumber: 'CS-2024/118',
-      client: 'Rafiq Rahman',
-      status: _CaseStatus.active,
-      nextHearing: '28 Oct, 10:30',
-    ),
-    _CaseItem(
-      title: 'Property Ownership Dispute',
-      caseNumber: 'CS-2023/402',
-      client: 'Nusrat Traders Ltd',
-      status: _CaseStatus.active,
-      nextHearing: '28 Oct, 12:00',
-    ),
-    _CaseItem(
-      title: 'Commercial Contract Matter',
-      caseNumber: 'CS-2024/077',
-      client: 'Nusrat Traders Ltd',
-      status: _CaseStatus.pending,
-      nextHearing: '28 Oct, 14:30',
-    ),
-    _CaseItem(
-      title: 'Akter Family Settlement',
-      caseNumber: 'FC-2024/031',
-      client: 'Sabina Akter',
-      status: _CaseStatus.onHold,
-      nextHearing: '4 Nov, 10:00',
-    ),
-  ];
-
+  final CasesService _casesService = CasesService();
   final TextEditingController _searchController = TextEditingController();
+
+  CasesData? _casesData;
+  bool _isLoading = true;
+  String? _loadError;
 
   // null means the "All" chip is selected.
   _CaseStatus? _selectedStatus;
   String _query = '';
 
   @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    _loadCasesData();
+  }
+
+  Future<void> _loadCasesData() async {
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
+
+    try {
+      final data = await _casesService.fetchCasesData();
+
+      if (!mounted) return;
+
+      setState(() {
+        _casesData = data;
+        _isLoading = false;
+        _loadError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() {
+        _isLoading = false;
+        _loadError = error.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  // Convert backend case records into the existing UI model.
+  List<_CaseItem> get _allCases {
+    final data = _casesData;
+
+    if (data == null) return [];
+
+    return data.cases.map((caseData) {
+      final clientId = caseData['client'];
+
+      final client = data.clients.firstWhere(
+        (item) => item['id'].toString() == clientId.toString(),
+        orElse: () => <String, dynamic>{},
+      );
+
+      final status = switch (caseData['status']) {
+        'ongoing' => _CaseStatus.active,
+        'pending' => _CaseStatus.pending,
+        'completed' || 'dismissed' => _CaseStatus.closed,
+        _ => _CaseStatus.pending,
+      };
+
+      final hearingDate = caseData['next_hearing_date'];
+
+      return _CaseItem(
+        id: int.parse(caseData['id'].toString()),
+        caseData: Map<String, dynamic>.from(caseData),
+        title: caseData['title']?.toString() ?? '',
+        caseNumber: caseData['case_number']?.toString() ?? '',
+        client: client['full_name']?.toString() ?? 'Unknown client',
+        status: status,
+        nextHearing:
+            hearingDate == null || hearingDate.toString().isEmpty
+                ? 'Not scheduled'
+                : hearingDate.toString(),
+      );
+    }).toList();
   }
 
   List<_CaseItem> get _filteredCases {
@@ -109,6 +152,118 @@ class _CasesScreenState extends State<CasesScreen> {
       return matchesStatus && matchesQuery;
     }).toList();
   }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  
+Future<void> _openAddCase() async {
+  final data = _casesData;
+
+  if (data == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Client data is not available yet. Please try again.'),
+      ),
+    );
+    return;
+  }
+
+  if (data.clients.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Please add a client before creating a case.'),
+      ),
+    );
+    return;
+  }
+
+  final result = await Navigator.of(context).push<CaseFormData>(
+    MaterialPageRoute(
+      builder: (_) => AddCaseScreen(
+        clients: data.clients,
+      ),
+    ),
+  );
+
+  if (!mounted || result == null) return;
+
+  // Convert the form status to a backend-supported status.
+  final backendStatus = switch (result.status.trim().toLowerCase()) {
+    'active' => 'ongoing',
+    'pending' => 'pending',
+    'closed' => 'completed',
+    _ => null,
+  };
+
+  if (backendStatus == null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'The selected case status is not supported by the backend yet.',
+        ),
+      ),
+    );
+    return;
+  }
+
+  // Django expects dates in yyyy-MM-dd format.
+  final filingDate =
+      result.filingDate?.toIso8601String().split('T').first;
+
+  final nextHearingDate =
+      result.nextHearingDate?.toIso8601String().split('T').first;
+
+  final payload = <String, dynamic>{
+    'client': result.clientId,
+    'case_number': result.caseNumber,
+    'title': result.caseName,
+    'case_type': result.practiceArea,
+    'court_name': result.court,
+    'judge_name': result.judge,
+    'opposing_party': result.opposingParty,
+    'opposing_counsel': result.opposingCounsel,
+    'court_room': result.courtRoom,
+    'status': backendStatus,
+    'filing_date': filingDate,
+    'next_hearing_date': nextHearingDate,
+    'next_hearing_time': result.nextHearingTime == null
+        ? null
+        : '${result.nextHearingTime!.hour.toString().padLeft(2, '0')}:'
+            '${result.nextHearingTime!.minute.toString().padLeft(2, '0')}:00',
+    'description': result.description,
+  };
+
+  try {
+    await _casesService.createCase(payload);
+
+    if (!mounted) return;
+
+    await _loadCasesData();
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Case created successfully.'),
+      ),
+    );
+  } catch (error) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          error.toString().replaceFirst('Exception: ', ''),
+        ),
+      ),
+    );
+  }
+}
+
 
   @override
   Widget build(BuildContext context) {
@@ -129,13 +284,7 @@ class _CasesScreenState extends State<CasesScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _CasesHeader(
-                    onAddCase: () async {
-                      final result = await Navigator.of(context).push<CaseFormData>(
-                        MaterialPageRoute(builder: (_) => const AddCaseScreen()),
-                      );
-                      if (!mounted || result == null) return;
-                      // TODO: refresh the list / add the new case from `result`.
-                    },
+                    onAddCase: _openAddCase,
                   ),
                   _SearchField(
                     controller: _searchController,
@@ -150,25 +299,40 @@ class _CasesScreenState extends State<CasesScreen> {
               ),
             ),
 
-            // Scrollable list
+            // Scrollable list / loading / error
             Expanded(
-              child: cases.isEmpty
-                  ? const _EmptyState()
-                  : ListView.separated(
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: EdgeInsets.fromLTRB(
-                        20,
-                        4,
-                        20,
-                        AppBottomNav.contentBottomSpace(context),
+              child: _isLoading
+                  ? const Center(
+                      child: CircularProgressIndicator(
+                        color: AppColors.textNavy,
                       ),
-                      itemCount: cases.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 8),
-                      itemBuilder: (context, index) {
-                        return _CaseCard(item: cases[index]);
-                      },
-                    ),
+                    )
+                  : _loadError != null
+                      ? _LoadErrorState(
+                          message: _loadError!,
+                          onRetry: _loadCasesData,
+                        )
+                      : cases.isEmpty
+                          ? const _EmptyState()
+                          : ListView.separated(
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              padding: EdgeInsets.fromLTRB(
+                                20,
+                                4,
+                                20,
+                                AppBottomNav.contentBottomSpace(context),
+                              ),
+                              itemCount: cases.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 8),
+                              itemBuilder: (context, index) {
+                                return _CaseCard(
+                                  item: cases[index],
+                                  onReturn: _loadCasesData,
+                                );
+                              },
+                            ),
             ),
           ],
         ),
@@ -226,7 +390,10 @@ class _SearchField extends StatelessWidget {
   final TextEditingController controller;
   final ValueChanged<String> onChanged;
 
-  const _SearchField({required this.controller, required this.onChanged});
+  const _SearchField({
+    required this.controller,
+    required this.onChanged,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -306,7 +473,10 @@ class _StatusFilters extends StatelessWidget {
   final _CaseStatus? selected;
   final ValueChanged<_CaseStatus?> onSelected;
 
-  const _StatusFilters({required this.selected, required this.onSelected});
+  const _StatusFilters({
+    required this.selected,
+    required this.onSelected,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -387,17 +557,23 @@ class _FilterChip extends StatelessWidget {
 
 class _CaseCard extends StatelessWidget {
   final _CaseItem item;
+  final Future<void> Function() onReturn;
 
-  const _CaseCard({required this.item});
+  const _CaseCard({
+    required this.item,
+    required this.onReturn,
+  });
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () {
-        Navigator.of(context).push(
+      onTap: () async {
+        await Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => CaseDetailsScreen(
+              caseId: item.id,
+              caseData: item.caseData,
               title: item.title,
               caseNumber: item.caseNumber,
               client: item.client,
@@ -406,6 +582,10 @@ class _CaseCard extends StatelessWidget {
             ),
           ),
         );
+
+        if (context.mounted) {
+          await onReturn();
+        }
       },
       child: Container(
         width: double.infinity,
@@ -507,6 +687,64 @@ class _StatusLabel extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+// --------------------------------------------------
+// LOADING ERROR STATE
+// --------------------------------------------------
+
+class _LoadErrorState extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+
+  const _LoadErrorState({
+    required this.message,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.cloud_off_rounded,
+              size: 32,
+              color: AppColors.textMuted,
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Unable to load cases',
+              style: TextStyle(
+                color: AppColors.textDark,
+                fontSize: 16,
+                fontFamily: 'SF Pro',
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 12,
+                fontFamily: 'SF Pro',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextButton(
+              onPressed: onRetry,
+              child: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

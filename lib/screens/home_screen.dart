@@ -7,52 +7,332 @@ import '../widgets/app_bottom_nav.dart';
 
 import '../widgets/app_calendar.dart';
 import '../widgets/quick_actions.dart';
+import '../services/dashboard_service.dart';
 
-class HomeScreen extends StatelessWidget {
+
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      color: const Color(0xFFF5F4F0),
-      child: SafeArea(
-        bottom: false,
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            8,
-            16,
-            AppBottomNav.contentBottomSpace(context),
-          ),
-          child: const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _HomeHeader(),
-              SizedBox(height: 10),
-              _NextHearingCard(),
-              SizedBox(height: 10),
-              _WeeklyWorkload(),
-              SizedBox(height: 16),
-              AppCalendar(),
-              SizedBox(height: 16),
-              QuickActions(),
-              SizedBox(height: 16),
-              _RecentActivity(),
-            ],
-          ),
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final DashboardService _dashboardService = DashboardService();
+
+  late Future<DashboardData> _dashboardFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _dashboardFuture = _dashboardService.fetchDashboard();
+  }
+
+
+  DateTime? _getHearingDateTime(Map<String, dynamic> hearing) {
+    final dateValue = hearing['hearing_date']?.toString();
+
+    if (dateValue == null) return null;
+
+    final date = DateTime.tryParse(dateValue);
+    if (date == null) return null;
+
+    final timeValue = hearing['hearing_time']?.toString();
+
+    if (timeValue == null || timeValue.isEmpty) {
+      return DateTime(
+        date.year,
+        date.month,
+        date.day,
+        23,
+        59,
+      );
+    }
+
+    final parts = timeValue.split(':');
+    if (parts.length < 2) return null;
+
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+
+    if (hour == null || minute == null) return null;
+
+    return DateTime(
+      date.year,
+      date.month,
+      date.day,
+      hour,
+      minute,
+    );
+  }
+
+  Map<String, dynamic>? _getNextHearing(
+    List<Map<String, dynamic>> hearings,
+  ) {
+    final now = DateTime.now();
+
+    final upcoming = hearings.where((hearing) {
+      if (hearing['status']?.toString().toLowerCase() != 'scheduled') {
+        return false;
+      }
+
+      final hearingDateTime = _getHearingDateTime(hearing);
+
+      return hearingDateTime != null &&
+          !hearingDateTime.isBefore(now);
+    }).toList();
+
+    if (upcoming.isEmpty) return null;
+
+    upcoming.sort((a, b) {
+      return _getHearingDateTime(a)!
+          .compareTo(_getHearingDateTime(b)!);
+    });
+
+    return upcoming.first;
+  }
+
+  Map<String, dynamic>? _getNextHearingCase(DashboardData data) {
+    final hearing = _getNextHearing(data.hearings);
+
+    if (hearing == null) return null;
+
+    final hearingCaseId = hearing['case']?.toString();
+
+    for (final caseData in data.cases) {
+      if (caseData['id']?.toString() == hearingCaseId) {
+        return caseData;
+      }
+    }
+
+    return null;
+  }
+
+  
+  List<CalendarEvent> _buildCalendarEvents(DashboardData data) {
+    final events = <CalendarEvent>[];
+
+    // Convert hearings into calendar events.
+    for (final hearing in data.hearings) {
+      final status = hearing['status']?.toString().toLowerCase();
+
+      if (status == 'cancelled') continue;
+
+      final hearingDateTime = _getHearingDateTime(hearing);
+      if (hearingDateTime == null) continue;
+
+      Map<String, dynamic>? linkedCase;
+
+      for (final caseData in data.cases) {
+        if (caseData['id']?.toString() ==
+            hearing['case']?.toString()) {
+          linkedCase = caseData;
+          break;
+        }
+      }
+
+      final caseTitle =
+          linkedCase?['title']?.toString() ?? 'Hearing';
+
+      final caseNumber =
+          linkedCase?['case_number']?.toString() ?? '';
+
+      final courtName =
+          hearing['court_name']?.toString() ?? '';
+
+      final subtitle = [
+        caseNumber,
+        courtName,
+      ].where((value) => value.isNotEmpty).join(' · ');
+
+      events.add(
+        CalendarEvent(
+          dateTime: hearingDateTime,
+          title: caseTitle,
+          subtitle: subtitle.isEmpty ? 'Scheduled hearing' : subtitle,
+          type: CalendarEventType.hearing,
         ),
-      ),
+      );
+    }
+
+    // Convert tasks into calendar events.
+    for (final task in data.tasks) {
+      final status = task['status']?.toString().toLowerCase();
+
+      if (status == 'cancelled') continue;
+
+      final dueDate = task['due_date']?.toString();
+
+      if (dueDate == null || dueDate.isEmpty) continue;
+
+      final taskDateTime = DateTime.tryParse(dueDate);
+
+      if (taskDateTime == null) continue;
+
+      final description =
+          task['description']?.toString().trim() ?? '';
+
+      final priority =
+          task['priority']?.toString().toLowerCase();
+
+      events.add(
+        CalendarEvent(
+          dateTime: taskDateTime,
+          title: task['title']?.toString() ?? 'Task',
+          subtitle: description.isEmpty ? 'Task due' : description,
+          type: CalendarEventType.task,
+          isHighPriority: priority == 'high' || priority == 'urgent',
+        ),
+      );
+    }
+
+    return events;
+  }
+
+  
+  List<int> _getWeeklyWorkload(DashboardData data) {
+    final now = DateTime.now();
+
+    // Sunday is the first day of the displayed week.
+    final startOfWeek = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).subtract(Duration(days: now.weekday % 7));
+
+    final counts = List<int>.filled(7, 0);
+
+    void addToDay(DateTime date) {
+      final dayIndex = date.difference(startOfWeek).inDays;
+
+      if (dayIndex >= 0 && dayIndex < 7) {
+        counts[dayIndex]++;
+      }
+    }
+
+    // Count scheduled hearings.
+    for (final hearing in data.hearings) {
+      if (hearing['status']?.toString().toLowerCase() !=
+          'scheduled') {
+        continue;
+      }
+
+      final date = _getHearingDateTime(hearing);
+
+      if (date != null) {
+        addToDay(date);
+      }
+    }
+
+    // Count tasks with due dates, excluding cancelled tasks.
+    for (final task in data.tasks) {
+      if (task['status']?.toString().toLowerCase() ==
+          'cancelled') {
+        continue;
+      }
+
+      final dueDate = task['due_date']?.toString();
+
+      if (dueDate == null || dueDate.isEmpty) continue;
+
+      final date = DateTime.tryParse(dueDate);
+
+      if (date != null) {
+        addToDay(date);
+      }
+    }
+
+    return counts;
+  }
+
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<DashboardData>(
+      future: _dashboardFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(
+            child: CircularProgressIndicator(),
+          );
+        }
+
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Unable to load dashboard.\n${snapshot.error}',
+                textAlign: TextAlign.center,
+              ),
+            ),
+          );
+        }
+
+        final profile = snapshot.data!.profile;
+
+        final firstName = (profile['first_name'] ?? '').toString().trim();
+        final lastName = (profile['last_name'] ?? '').toString().trim();
+
+        final displayName = [
+          firstName,
+          lastName,
+        ].where((part) => part.isNotEmpty).join(' ');
+
+        return Container(
+          width: double.infinity,
+          color: const Color(0xFFF5F4F0),
+          child: SafeArea(
+            bottom: false,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                8,
+                16,
+                AppBottomNav.contentBottomSpace(context),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _HomeHeader(
+                    name: displayName.isEmpty ? 'Advocate' : displayName,
+                  ),
+                  SizedBox(height: 10),
+                  _NextHearingCard(
+                    hearing: _getNextHearing(snapshot.data!.hearings),
+                    caseData: _getNextHearingCase(snapshot.data!),
+                  ),
+                  SizedBox(height: 10),
+                  _WeeklyWorkload(
+                    dailyCounts: _getWeeklyWorkload(snapshot.data!),
+                  ),
+                  SizedBox(height: 16),
+                  AppCalendar(
+                    events: _buildCalendarEvents(snapshot.data!),
+                  ),
+                  SizedBox(height: 16),
+                  QuickActions(),
+                  SizedBox(height: 16),
+                  _RecentActivity(),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
+
 
 // --------------------------------------------------
 // HEADER
 // --------------------------------------------------
 
 class _HomeHeader extends StatelessWidget {
-  const _HomeHeader();
+  final String name;
+
+  const _HomeHeader({required this.name});
 
   @override
   Widget build(BuildContext context) {
@@ -68,8 +348,8 @@ class _HomeHeader extends StatelessWidget {
               color: Color(0xFF0D294E),
               shape: BoxShape.circle,
             ),
-            child: const Text(
-              'S',
+            child: Text(
+              name.isNotEmpty ? name[0].toUpperCase() : 'A',
               style: TextStyle(
                 color: Color(0xFFF5F4F0),
                 fontSize: 14,
@@ -81,7 +361,7 @@ class _HomeHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -97,7 +377,7 @@ class _HomeHeader extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  'Sakib',
+                  name,
                   style: TextStyle(
                     color: Color(0xFF0D294E),
                     fontSize: 19,
@@ -149,7 +429,13 @@ class _HeaderIcon extends StatelessWidget {
 // --------------------------------------------------
 
 class _NextHearingCard extends StatefulWidget {
-  const _NextHearingCard();
+  final Map<String, dynamic>? hearing;
+  final Map<String, dynamic>? caseData;
+
+  const _NextHearingCard({
+    this.hearing,
+    this.caseData,
+  });
 
   @override
   State<_NextHearingCard> createState() => _NextHearingCardState();
@@ -228,6 +514,79 @@ class _NextHearingCardState extends State<_NextHearingCard> {
         '${months[_currentDateTime.month - 1]}';
   }
 
+
+  DateTime? get _hearingDateTime {
+    final hearing = widget.hearing;
+    if (hearing == null) return null;
+
+    final dateValue = hearing['hearing_date']?.toString();
+    if (dateValue == null) return null;
+
+    final date = DateTime.tryParse(dateValue);
+    if (date == null) return null;
+
+    final timeValue = hearing['hearing_time']?.toString();
+
+    if (timeValue == null || timeValue.isEmpty) {
+      return DateTime(date.year, date.month, date.day, 23, 59);
+    }
+
+    final parts = timeValue.split(':');
+    if (parts.length < 2) return null;
+
+    final hour = int.tryParse(parts[0]);
+    final minute = int.tryParse(parts[1]);
+
+    if (hour == null || minute == null) return null;
+
+    return DateTime(date.year, date.month, date.day, hour, minute);
+  }
+
+  String get _countdown {
+    final hearingDateTime = _hearingDateTime;
+
+    if (hearingDateTime == null) return 'No upcoming hearing';
+
+    final difference = hearingDateTime.difference(_currentDateTime);
+
+    if (difference.isNegative) return 'Starting now';
+
+    final days = difference.inDays;
+    final hours = difference.inHours % 24;
+    final minutes = difference.inMinutes % 60;
+
+    if (days > 0) return 'in ${days}d ${hours}h';
+    if (difference.inHours > 0) return 'in ${difference.inHours}h ${minutes}m';
+
+    return 'in ${difference.inMinutes}m';
+  }
+
+  String get _caseTitle {
+    return widget.caseData?['title']?.toString() ?? 'No upcoming hearing';
+  }
+
+  String get _caseReference {
+    final caseData = widget.caseData;
+    if (caseData == null) return 'No scheduled hearing';
+
+    final caseNumber = caseData['case_number']?.toString() ?? '';
+    final courtName = widget.hearing?['court_name']?.toString() ?? '';
+
+    return [
+      caseNumber,
+      courtName,
+    ].where((value) => value.isNotEmpty).join(' · ');
+  }
+
+  String get _courtName {
+    final courtName = widget.hearing?['court_name']?.toString();
+
+    if (courtName == null || courtName.isEmpty) return '';
+
+    return courtName;
+  }
+
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -282,8 +641,8 @@ class _NextHearingCardState extends State<_NextHearingCard> {
                       color: const Color(0xFFF5F4F0),
                       borderRadius: BorderRadius.circular(100),
                     ),
-                    child: const Text(
-                      'in 1h 40m',
+                    child: Text(
+                      _countdown,
                       style: TextStyle(
                         color: Color(0xFF202B38),
                         fontSize: 12,
@@ -327,8 +686,8 @@ class _NextHearingCardState extends State<_NextHearingCard> {
               const Spacer(),
 
               // Case title
-              const Text(
-                'Commercial Contract Matter',
+              Text(
+                _caseTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -345,12 +704,12 @@ class _NextHearingCardState extends State<_NextHearingCard> {
               // Case number and room
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'CS-2024/077 · Nusrat Traders Ltd',
+                      _caseReference,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
+                      style: const TextStyle(
                         color: Color(0xFFF5F4F0),
                         fontSize: 14,
                         fontFamily: 'Inter',
@@ -360,8 +719,8 @@ class _NextHearingCardState extends State<_NextHearingCard> {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  const Text(
-                    'Room 11',
+                  Text(
+                    _courtName,
                     style: TextStyle(
                       color: Color(0xFFF5F4F0),
                       fontSize: 14,
@@ -385,17 +744,25 @@ class _NextHearingCardState extends State<_NextHearingCard> {
 // --------------------------------------------------
 
 class _WeeklyWorkload extends StatelessWidget {
-  const _WeeklyWorkload();
+  final List<int> dailyCounts;
 
-  static const List<double> _barHeights = [
-    33,
-    22,
-    44,
-    11,
-    55,
-    4.39,
-    22,
-  ];
+  const _WeeklyWorkload({
+    required this.dailyCounts,
+  });
+
+  double get _maxCount {
+  return dailyCounts.fold<int>(0, (a, b) => a > b ? a : b).toDouble();
+  }
+
+  double _barHeight(int count) {
+    if (_maxCount == 0) return 4;
+
+    return (count / _maxCount * 55).clamp(4.0, 55.0);
+  }
+
+  int get _totalItems {
+    return dailyCounts.fold<int>(0, (sum, count) => sum + count);
+  }
 
   static const List<String> _days = [
     'S',
@@ -416,7 +783,7 @@ class _WeeklyWorkload extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
@@ -430,7 +797,7 @@ class _WeeklyWorkload extends StatelessWidget {
                 ),
               ),
               Text(
-                '20 items',
+                '$_totalItems items',
                 style: TextStyle(
                   color: Color(0xFF0D294E),
                   fontSize: 12,
@@ -450,7 +817,7 @@ class _WeeklyWorkload extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: List.generate(7, (index) {
-                final bool isToday = index == 3;
+                final bool isToday = index == DateTime.now().weekday % 7;
 
                 return Expanded(
                   child: Column(
@@ -459,7 +826,7 @@ class _WeeklyWorkload extends StatelessWidget {
                     children: [
                       Container(
                         width: 40,
-                        height: _barHeights[index],
+                        height: _barHeight(dailyCounts[index]),
                         decoration: BoxDecoration(
                           color: isToday
                               ? const Color(0xFF0D294E)

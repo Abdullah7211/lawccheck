@@ -126,7 +126,9 @@ class LabeledTextField extends StatelessWidget {
 }
 
 class PhoneField extends StatelessWidget {
-  const PhoneField({super.key});
+  const PhoneField({super.key, this.controller});
+
+  final TextEditingController? controller;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -162,6 +164,7 @@ class PhoneField extends StatelessWidget {
                   decoration: _boxDecoration(),
                   alignment: Alignment.center,
                   child: TextField(
+                    controller: controller,
                     keyboardType: TextInputType.phone,
                     style: _inter(14, FontWeight.w500, AppColors.textDark),
                     decoration: _fieldDecoration('01XXXXXXXXX',
@@ -176,8 +179,14 @@ class PhoneField extends StatelessWidget {
 }
 
 class PasswordField extends StatefulWidget {
-  const PasswordField({super.key, this.trailingLabel});
+  const PasswordField({
+    super.key,
+    this.trailingLabel,
+    this.controller,
+  });
+
   final Widget? trailingLabel;
+  final TextEditingController? controller;
 
   @override
   State<PasswordField> createState() => _PasswordFieldState();
@@ -204,6 +213,7 @@ class _PasswordFieldState extends State<PasswordField> {
             decoration: _boxDecoration(),
             alignment: Alignment.center,
             child: TextField(
+              controller: widget.controller,
               obscureText: _obscure,
               style: _inter(14, FontWeight.w400, AppColors.textDark),
               decoration: _fieldDecoration(

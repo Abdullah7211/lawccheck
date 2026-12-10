@@ -4,6 +4,7 @@ import '../edit/edit_case_screen.dart';
 import '../forms/add_case_expense_screen.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/app_button.dart';
+import '../../services/cases_service.dart';
 
 // --------------------------------------------------
 // SHARED STYLES
@@ -310,6 +311,8 @@ class _CaseDocument {
 // --------------------------------------------------
 
 class CaseDetailsScreen extends StatefulWidget {
+  final int? caseId;
+  final Map<String, dynamic> caseData;
   final String title;
   final String caseNumber;
   final String client;
@@ -323,6 +326,8 @@ class CaseDetailsScreen extends StatefulWidget {
     required this.client,
     required this.statusLabel,
     required this.statusColor,
+    this.caseId,
+    this.caseData = const {},
   });
 
   @override
@@ -330,6 +335,7 @@ class CaseDetailsScreen extends StatefulWidget {
 }
 
 class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
+  final CasesService _casesService = CasesService();
   _CaseTab _tab = _CaseTab.overview;
 
   // 1 = moving to a tab on the right, -1 = moving to a tab on the left.
@@ -343,17 +349,17 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
   late Color _statusColor;
 
   // Replace all of this with real data from your repository / provider later.
-  String _clientContact = '+880 1711 000111 · rafiq@mail.com';
-  String _practiceArea = 'Civil';
-  String _court = 'District Court, Dhaka';
-  String _judge = 'Hon. A. Chowdhury';
-  String _opposingParty = 'Imran Karim';
+  String _clientContact = '';
+  String _practiceArea = '';
+  String _court = '';
+  String _judge = '';
+  String _opposingParty = '';
   String _opposingCounsel = '';
   DateTime? _filingDate;
-  String _courtRoom = 'Court 4';
+  String _courtRoom = '';
   DateTime? _nextHearing;
   TimeOfDay? _hearingTime;
-  String _description = 'Recovery suit over unpaid contractor dues.';
+  String _description = '';
 
   static const List<String> _documentLibrary = [
     'Plaint_Rahman_v_Karim.pdf',
@@ -389,11 +395,46 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
   @override
   void initState() {
     super.initState();
+
+    final data = widget.caseData;
+
     _title = widget.title;
     _caseNumber = widget.caseNumber;
     _client = widget.client;
     _statusLabel = widget.statusLabel;
     _statusColor = widget.statusColor;
+
+    _practiceArea = data['case_type']?.toString() ?? '';
+    _court = data['court_name']?.toString() ?? '';
+    _description = data['description']?.toString() ?? '';
+
+    _judge = data['judge_name']?.toString() ?? '';
+    _opposingParty = data['opposing_party']?.toString() ?? '';
+    _opposingCounsel = data['opposing_counsel']?.toString() ?? '';
+    _courtRoom = data['court_room']?.toString() ?? '';
+
+    final hearingTime = data['next_hearing_time'];
+    if (hearingTime != null && hearingTime.toString().isNotEmpty) {
+      final parts = hearingTime.toString().split(':');
+
+      if (parts.length >= 2) {
+        _hearingTime = TimeOfDay(
+          hour: int.tryParse(parts[0]) ?? 0,
+          minute: int.tryParse(parts[1]) ?? 0,
+        );
+      }
+    }
+
+    final filingDate = data['filing_date'];
+    if (filingDate != null && filingDate.toString().isNotEmpty) {
+      _filingDate = DateTime.tryParse(filingDate.toString());
+    }
+
+    final nextHearingDate = data['next_hearing_date'];
+    if (nextHearingDate != null &&
+        nextHearingDate.toString().isNotEmpty) {
+      _nextHearing = DateTime.tryParse(nextHearingDate.toString());
+    }
   }
 
   @override
@@ -417,41 +458,116 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
 
   // ---- Case ----
 
-  Future<void> _editCase() async {
-    final result = await Navigator.of(context).push<CaseEditData>(
-      MaterialPageRoute(
-        builder: (_) => EditCaseScreen(
-          initial: CaseEditData(
-            name: _title,
-            caseNumber: _caseNumber,
-            client: _client,
-            status: _statusLabel,
-            practiceArea: _practiceArea,
-            court: _court,
-            judge: _judge,
-            opposingParty: _opposingParty,
-            opposingCounsel: _opposingCounsel,
-            filingDate: _filingDate,
-            courtRoom: _courtRoom,
-            nextHearing: _nextHearing,
-            hearingTime: _hearingTime,
-            description: _description,
-            attachments: [for (final d in _documents) d.name],
-          ),
-          clients: {
-            'Rafiq Rahman',
-            'Nusrat Traders Ltd',
-            'Sabina Akter',
-            _client,
-          }.toList(),
-          availableAttachments: {
-            ..._documentLibrary,
-            for (final d in _documents) d.name,
-          }.toList(),
+  
+Future<void> _editCase() async {
+  final result = await Navigator.of(context).push<CaseEditData>(
+    MaterialPageRoute(
+      builder: (_) => EditCaseScreen(
+        initial: CaseEditData(
+          name: _title,
+          caseNumber: _caseNumber,
+          client: _client,
+          status: _statusLabel,
+          practiceArea: _practiceArea,
+          court: _court,
+          judge: _judge,
+          opposingParty: _opposingParty,
+          opposingCounsel: _opposingCounsel,
+          filingDate: _filingDate,
+          courtRoom: _courtRoom,
+          nextHearing: _nextHearing,
+          hearingTime: _hearingTime,
+          description: _description,
+          attachments: [for (final d in _documents) d.name],
         ),
+        clients: {
+          'Rafiq Rahman',
+          'Nusrat Traders Ltd',
+          'Sabina Akter',
+          _client,
+        }.toList(),
+        availableAttachments: {
+          ..._documentLibrary,
+          for (final d in _documents) d.name,
+        }.toList(),
       ),
-    );
-    if (!mounted || result == null) return;
+    ),
+  );
+
+  if (!mounted || result == null) return;
+
+  try {
+    // Save to Django only for cases loaded from the backend.
+    if (widget.caseId != null) {
+      final statusMap = {
+        'Active': 'ongoing',
+        'Pending': 'pending',
+        'Closed': 'completed',
+      };
+
+      final backendStatus = statusMap[result.status];
+
+      if (backendStatus == null) {
+        throw Exception('Unsupported case status: ${result.status}');
+      }
+
+      // Resolve the selected client's actual backend ID.
+      final data = await _casesService.fetchCasesData();
+
+      final matchingClients = data.clients.where(
+        (client) =>
+            client['full_name']?.toString().trim() ==
+            result.client.trim(),
+      );
+
+      if (matchingClients.isEmpty) {
+        throw Exception('Could not find the selected client on the server.');
+      }
+
+      final clientId = int.tryParse(
+        matchingClients.first['id'].toString(),
+      );
+
+      if (clientId == null) {
+        throw Exception('Invalid client ID.');
+      }
+
+      String? formatDate(DateTime? date) {
+        if (date == null) return null;
+
+        return '${date.year.toString().padLeft(4, '0')}-'
+            '${date.month.toString().padLeft(2, '0')}-'
+            '${date.day.toString().padLeft(2, '0')}';
+      }
+
+      String? formatTime(TimeOfDay? time) {
+        if (time == null) return null;
+
+        return '${time.hour.toString().padLeft(2, '0')}:'
+            '${time.minute.toString().padLeft(2, '0')}:00';
+      }
+
+      final payload = <String, dynamic>{
+        'client': clientId,
+        'title': result.name,
+        'case_number': result.caseNumber,
+        'case_type': result.practiceArea,
+        'court_name': result.court,
+        'judge_name': result.judge,
+        'opposing_party': result.opposingParty,
+        'opposing_counsel': result.opposingCounsel,
+        'court_room': result.courtRoom,
+        'status': backendStatus,
+        'filing_date': formatDate(result.filingDate),
+        'next_hearing_date': formatDate(result.nextHearing),
+        'next_hearing_time': formatTime(result.hearingTime),
+        'description': result.description,
+      };
+
+      await _casesService.updateCase(widget.caseId!, payload);
+    }
+
+    if (!mounted) return;
 
     setState(() {
       _title = result.name;
@@ -470,19 +586,31 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
       _hearingTime = result.hearingTime;
       _description = result.description;
 
-      // Keep existing document dates, give new ones today's date.
       final existing = {for (final d in _documents) d.name: d};
       final today = formatShortDate(DateTime.now());
+
       final synced = [
         for (final name in result.attachments)
           existing[name] ?? _CaseDocument(name, today),
       ];
+
       _documents
         ..clear()
         ..addAll(synced);
     });
-    // TODO: save the updated case to your repository / provider.
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Case updated successfully.')),
+    );
+  } catch (error) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not update case: $error')),
+    );
   }
+}
+
 
   // ---- Documents ----
 
@@ -684,6 +812,10 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
             _OverviewField(
               'Filing date',
               _filingDate == null ? '—' : formatShortDate(_filingDate!),
+            ),
+            _OverviewField(
+              'Next hearing',
+              _nextHearing == null ? '—' : formatShortDate(_nextHearing!),
             ),
             _OverviewField('Practice area', _orDash(_practiceArea)),
             _OverviewField('Description', _orDash(_description)),
