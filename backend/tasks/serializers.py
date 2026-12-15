@@ -13,6 +13,7 @@ class TaskSerializer(serializers.ModelSerializer):
             'title',
             'description',
             'due_date',
+	    'due_time',
             'priority',
             'status',
             'created_at',

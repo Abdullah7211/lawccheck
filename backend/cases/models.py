@@ -32,6 +32,14 @@ class Case(models.Model):
 
     court_name = models.CharField(max_length=200, blank=True)
 
+    judge_name = models.CharField(max_length=150, blank=True)
+
+    opposing_party = models.CharField(max_length=200, blank=True)
+
+    opposing_counsel = models.CharField(max_length=200, blank=True)
+
+    court_room = models.CharField(max_length=100, blank=True)
+
     status = models.CharField(
         max_length=20,
         choices=CASE_STATUS,
@@ -41,6 +49,8 @@ class Case(models.Model):
     filing_date = models.DateField(null=True, blank=True)
 
     next_hearing_date = models.DateField(null=True, blank=True)
+
+    next_hearing_time = models.TimeField(null=True, blank=True)
 
     description = models.TextField(blank=True)
 

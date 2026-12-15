@@ -37,6 +37,7 @@ class Task(models.Model):
     description = models.TextField(blank=True)
 
     due_date = models.DateField(null=True, blank=True)
+    due_time = models.TimeField(null=True, blank=True)
 
     priority = models.CharField(
         max_length=20,
