@@ -5,6 +5,9 @@ import '../forms/add_case_expense_screen.dart';
 import '../../theme/app_colors.dart';
 import '../../widgets/app_button.dart';
 import '../../services/cases_service.dart';
+import '../../services/documents_service.dart';
+import 'package:file_picker/file_picker.dart';
+import '../../services/dashboard_service.dart';
 
 // --------------------------------------------------
 // SHARED STYLES
@@ -294,16 +297,73 @@ enum _CaseTab {
   final String label;
 }
 
+
 class _Hearing {
   final String label;
   final bool isPast;
-  const _Hearing(this.label, {required this.isPast});
+
+  // Separate Hearing API record ID.
+  final int? id;
+
+  // True when this hearing comes from the Case model.
+  final bool isCaseNextHearing;
+
+  final DateTime? date;
+  final TimeOfDay? time;
+  final String courtName;
+  final String judgeName;
+  final String status;
+  final String outcome;
+  final String notes;
+
+  const _Hearing(
+    this.label, {
+    required this.isPast,
+    this.id,
+    this.isCaseNextHearing = false,
+    this.date,
+    this.time,
+    this.courtName = '',
+    this.judgeName = '',
+    this.status = 'scheduled',
+    this.outcome = '',
+    this.notes = '',
+  });
 }
 
+
 class _CaseDocument {
+  final int id;
   final String name;
   final String dateLabel;
-  const _CaseDocument(this.name, this.dateLabel);
+  final Map<String, dynamic> data;
+
+  const _CaseDocument({
+    required this.id,
+    required this.name,
+    required this.dateLabel,
+    required this.data,
+  });
+
+  factory _CaseDocument.fromJson(Map<String, dynamic> json) {
+    final uploadedAt = DateTime.tryParse(
+      json['uploaded_at']?.toString() ?? '',
+    );
+
+    final fileUrl = json['file']?.toString() ?? '';
+    final fileName = fileUrl.split('/').last;
+
+    return _CaseDocument(
+      id: int.parse(json['id'].toString()),
+      name: json['title']?.toString().trim().isNotEmpty == true
+          ? json['title'].toString()
+          : fileName,
+      dateLabel: uploadedAt == null
+          ? '—'
+          : formatShortDate(uploadedAt.toLocal()),
+      data: json,
+    );
+  }
 }
 
 // --------------------------------------------------
@@ -336,7 +396,9 @@ class CaseDetailsScreen extends StatefulWidget {
 
 class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
   final CasesService _casesService = CasesService();
+  final DocumentsService _documentsService = DocumentsService();
   _CaseTab _tab = _CaseTab.overview;
+  final DashboardService _dashboardService = DashboardService();
 
   // 1 = moving to a tab on the right, -1 = moving to a tab on the left.
   int _slideDirection = 1;
@@ -361,22 +423,13 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
   TimeOfDay? _hearingTime;
   String _description = '';
 
-  static const List<String> _documentLibrary = [
-    'Plaint_Rahman_v_Karim.pdf',
-    'Title_Deed_Plot42.pdf',
-    'Supply_Agreement.pdf',
-    'Power_of_Attorney.pdf',
-  ];
+  final List<_Hearing> _hearings = [];
 
-  final List<_Hearing> _hearings = const [
-    _Hearing('8 Oct, 10:00 · Court 4', isPast: true),
-    _Hearing('28 Oct, 10:30 · Court 4', isPast: false),
-    _Hearing('9 Nov, 11:00 · Court 4', isPast: false),
-  ];
+  bool _hearingsLoading = false;
 
-  final List<_CaseDocument> _documents = [
-    const _CaseDocument('Plaint_Rahman_v_Karim.pdf', '28 Sept'),
-  ];
+  final List<_CaseDocument> _documents = [];
+
+  bool _documentsLoading = false;
 
   final List<CaseExpense> _expenses = [
     CaseExpense(
@@ -435,6 +488,514 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
         nextHearingDate.toString().isNotEmpty) {
       _nextHearing = DateTime.tryParse(nextHearingDate.toString());
     }
+        _loadDocuments();
+        _loadHearings();
+  }
+Future<void> _loadHearings() async {
+  final caseId = widget.caseId;
+
+  if (caseId == null) return;
+
+  setState(() => _hearingsLoading = true);
+
+  final mappedHearings = <_Hearing>[];
+  final seenHearings = <String>{};
+  String? loadError;
+
+  final now = DateTime.now();
+
+  String dateKey(DateTime date, String time) {
+    return '${date.year}-${date.month}-${date.day}|$time';
+  }
+
+  // 1. Add the hearing saved in the Case model.
+  if (_nextHearing != null) {
+    final date = _nextHearing!;
+
+    final time = _hearingTime == null
+        ? ''
+        : '${_hearingTime!.hour.toString().padLeft(2, '0')}:'
+            '${_hearingTime!.minute.toString().padLeft(2, '0')}';
+
+    final timeLabel = time.isEmpty ? '' : ' · $time';
+    final courtLabel = _court.isEmpty ? '' : ' · $_court';
+
+    mappedHearings.add(
+      _Hearing(
+        '${formatShortDate(date)}$timeLabel$courtLabel',
+        isPast: DateTime(
+          date.year,
+          date.month,
+          date.day,
+          23,
+          59,
+        ).isBefore(now),
+        isCaseNextHearing: true,
+        date: date,
+        time: _hearingTime,
+        courtName: _court,
+        judgeName: _judge,
+      ),
+    );
+
+    seenHearings.add(dateKey(date, time));
+  }
+
+  // 2. Fetch separately created Hearing records.
+  try {
+    final result = await _dashboardService.fetchHearings(
+      caseId: caseId,
+    );
+
+    if (!mounted) return;
+
+    // 3. Add API hearings, avoiding duplicates.
+    for (final json in result) {
+      final date = DateTime.tryParse(
+        json['hearing_date']?.toString() ?? '',
+      );
+
+      final time = json['hearing_time']?.toString();
+
+      final normalizedTime =
+          time == null || time.isEmpty ? '' : time.substring(0, 5);
+
+      if (date != null) {
+        final key = dateKey(date, normalizedTime);
+
+        if (seenHearings.contains(key)) continue;
+        seenHearings.add(key);
+      }
+
+      final timeLabel =
+          normalizedTime.isEmpty ? '' : ' · $normalizedTime';
+
+      final court = json['court_name']?.toString() ?? '';
+
+      final label = date == null
+          ? 'Unknown date'
+          : '${formatShortDate(date)}$timeLabel'
+              '${court.isEmpty ? '' : ' · $court'}';
+
+      final isPast = date != null &&
+          DateTime(
+            date.year,
+            date.month,
+            date.day,
+            23,
+            59,
+          ).isBefore(now);
+
+      final timeParts = normalizedTime.split(':');
+
+      final parsedTime = timeParts.length >= 2
+          ? TimeOfDay(
+              hour: int.tryParse(timeParts[0]) ?? 0,
+              minute: int.tryParse(timeParts[1]) ?? 0,
+            )
+          : null;
+
+      final hearingId = int.tryParse(
+        json['id']?.toString() ?? '',
+      );
+
+      mappedHearings.add(
+        _Hearing(
+          label,
+          isPast: isPast,
+          id: hearingId,
+          date: date,
+          time: parsedTime,
+          courtName: court,
+          judgeName: json['judge_name']?.toString() ?? '',
+          status: json['status']?.toString() ?? 'scheduled',
+          outcome: json['outcome']?.toString() ?? '',
+          notes: json['notes']?.toString() ?? '',
+        ),
+      );
+    }
+  } catch (error) {
+    loadError = error.toString();
+  }
+
+  if (!mounted) return;
+
+  setState(() {
+    _hearings
+      ..clear()
+      ..addAll(mappedHearings);
+    _hearingsLoading = false;
+  });
+
+  if (loadError != null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Could not load additional hearings: $loadError'),
+      ),
+    );
+  }
+}
+
+Future<void> _addHearing() async {
+  await _showHearingForm();
+}
+
+Future<void> _editHearing(_Hearing hearing) async {
+  if (hearing.isCaseNextHearing) {
+    await _editCase();
+    return;
+  }
+
+  await _showHearingForm(hearing: hearing);
+}
+
+Future<void> _showHearingForm({_Hearing? hearing}) async {
+  final caseId = widget.caseId;
+  if (caseId == null) return;
+
+  final dateController = TextEditingController(
+    text: hearing?.date == null
+        ? ''
+        : '${hearing!.date!.year}-'
+            '${hearing.date!.month.toString().padLeft(2, '0')}-'
+            '${hearing.date!.day.toString().padLeft(2, '0')}',
+  );
+
+  final courtController = TextEditingController(
+    text: hearing?.courtName ?? '',
+  );
+  final judgeController = TextEditingController(
+    text: hearing?.judgeName ?? '',
+  );
+  final outcomeController = TextEditingController(
+    text: hearing?.outcome ?? '',
+  );
+  final notesController = TextEditingController(
+    text: hearing?.notes ?? '',
+  );
+
+  DateTime? selectedDate = hearing?.date;
+  TimeOfDay? selectedTime = hearing?.time;
+  String selectedStatus = hearing?.status ?? 'scheduled';
+
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      return StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: Text(
+              hearing == null ? 'Add Hearing' : 'Edit Hearing',
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    controller: dateController,
+                    readOnly: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Hearing Date *',
+                      suffixIcon: Icon(Icons.calendar_today),
+                    ),
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: dialogContext,
+                        initialDate: selectedDate ?? DateTime.now(),
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime(2100),
+                      );
+
+                      if (picked != null) {
+                        setDialogState(() {
+                          selectedDate = picked;
+                          dateController.text =
+                              '${picked.year}-'
+                              '${picked.month.toString().padLeft(2, '0')}-'
+                              '${picked.day.toString().padLeft(2, '0')}';
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+
+                  TextFormField(
+                    readOnly: true,
+                    decoration: InputDecoration(
+                      labelText: 'Hearing Time',
+                      hintText: 'Select time',
+                      suffixIcon: const Icon(Icons.access_time),
+                    ),
+                    controller: TextEditingController(
+                      text: selectedTime?.format(context) ?? '',
+                    ),
+                    onTap: () async {
+                      final picked = await showTimePicker(
+                        context: dialogContext,
+                        initialTime: selectedTime ?? TimeOfDay.now(),
+                      );
+
+                      if (picked != null) {
+                        setDialogState(() {
+                          selectedTime = picked;
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: courtController,
+                    decoration: const InputDecoration(
+                      labelText: 'Court Name',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: judgeController,
+                    decoration: const InputDecoration(
+                      labelText: 'Judge Name',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  DropdownButtonFormField<String>(
+                    value: selectedStatus,
+                    decoration: const InputDecoration(
+                      labelText: 'Status',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'scheduled',
+                        child: Text('Scheduled'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'completed',
+                        child: Text('Completed'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'postponed',
+                        child: Text('Postponed'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'cancelled',
+                        child: Text('Cancelled'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() {
+                          selectedStatus = value;
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: outcomeController,
+                    decoration: const InputDecoration(
+                      labelText: 'Outcome',
+                    ),
+                    maxLines: 2,
+                  ),
+                  const SizedBox(height: 12),
+
+                  TextField(
+                    controller: notesController,
+                    decoration: const InputDecoration(
+                      labelText: 'Notes',
+                    ),
+                    maxLines: 3,
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: selectedDate == null
+                    ? null
+                    : () => Navigator.pop(dialogContext, true),
+                child: const Text('Save'),
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+
+  if (result == true && selectedDate != null) {
+  final dateString =
+      '${selectedDate!.year}-'
+      '${selectedDate!.month.toString().padLeft(2, '0')}-'
+      '${selectedDate!.day.toString().padLeft(2, '0')}';
+
+  final timeString = selectedTime == null
+      ? null
+      : '${selectedTime!.hour.toString().padLeft(2, '0')}:'
+          '${selectedTime!.minute.toString().padLeft(2, '0')}:00';
+
+  try {
+    if (hearing == null) {
+      await _dashboardService.createHearing(
+        caseId: caseId,
+        hearingDate: dateString,
+        hearingTime: timeString,
+        courtName: courtController.text.trim(),
+        judgeName: judgeController.text.trim(),
+        status: selectedStatus,
+        outcome: outcomeController.text.trim(),
+        notes: notesController.text.trim(),
+      );
+    } else {
+      if (hearing.id == null) return;
+
+      await _dashboardService.updateHearing(
+        hearingId: hearing.id!,
+        caseId: caseId,
+        hearingDate: dateString,
+        hearingTime: timeString,
+        courtName: courtController.text.trim(),
+        judgeName: judgeController.text.trim(),
+        status: selectedStatus,
+        outcome: outcomeController.text.trim(),
+        notes: notesController.text.trim(),
+      );
+    }
+
+    await _loadHearings();
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          hearing == null
+              ? 'Hearing added successfully.'
+              : 'Hearing updated successfully.',
+        ),
+      ),
+    );
+  } catch (error) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not save hearing: $error')),
+    );
+  }
+}
+
+  dateController.dispose();
+  courtController.dispose();
+  judgeController.dispose();
+  outcomeController.dispose();
+  notesController.dispose();
+}
+
+Future<void> _deleteHearing(_Hearing hearing) async {
+  if (!hearing.isCaseNextHearing && hearing.id == null) return;
+  if (hearing.isCaseNextHearing && widget.caseId == null) return;
+
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Delete Hearing'),
+      content: const Text(
+        'Are you sure you want to delete this hearing?',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+
+  if (confirmed != true || !mounted) return;
+
+  try {
+    if (hearing.isCaseNextHearing) {
+      await _casesService.updateCase(
+        widget.caseId!,
+        {
+          'next_hearing_date': null,
+          'next_hearing_time': null,
+        },
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _nextHearing = null;
+        _hearingTime = null;
+      });
+    } else {
+      await _dashboardService.deleteHearing(hearing.id!);
+    }
+
+    await _loadHearings();
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Hearing deleted successfully.'),
+      ),
+    );
+  } catch (error) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not delete hearing: $error')),
+    );
+  }
+}
+
+    Future<void> _loadDocuments() async {
+    final caseId = widget.caseId;
+
+    // This screen can also be opened from the demo Client Details screen.
+    if (caseId == null) return;
+
+    setState(() => _documentsLoading = true);
+
+    try {
+      final result = await _documentsService.fetchDocuments(
+        caseId: caseId,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _documents
+          ..clear()
+          ..addAll(
+            result.map((json) => _CaseDocument.fromJson(json)),
+          );
+        _documentsLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() => _documentsLoading = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not load documents: $error'),
+        ),
+      );
+    }
   }
 
   @override
@@ -478,7 +1039,7 @@ Future<void> _editCase() async {
           nextHearing: _nextHearing,
           hearingTime: _hearingTime,
           description: _description,
-          attachments: [for (final d in _documents) d.name],
+          attachments: const [],
         ),
         clients: {
           'Rafiq Rahman',
@@ -486,10 +1047,8 @@ Future<void> _editCase() async {
           'Sabina Akter',
           _client,
         }.toList(),
-        availableAttachments: {
-          ..._documentLibrary,
-          for (final d in _documents) d.name,
-        }.toList(),
+        availableAttachments: const [],
+        onUploadPdf: _uploadPdfForEditCase,
       ),
     ),
   );
@@ -585,19 +1144,10 @@ Future<void> _editCase() async {
       _nextHearing = result.nextHearing;
       _hearingTime = result.hearingTime;
       _description = result.description;
-
-      final existing = {for (final d in _documents) d.name: d};
-      final today = formatShortDate(DateTime.now());
-
-      final synced = [
-        for (final name in result.attachments)
-          existing[name] ?? _CaseDocument(name, today),
-      ];
-
-      _documents
-        ..clear()
-        ..addAll(synced);
     });
+    if (widget.caseId != null) {
+      await _loadHearings();
+    }
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Case updated successfully.')),
@@ -614,22 +1164,164 @@ Future<void> _editCase() async {
 
   // ---- Documents ----
 
-  void _attachDocument(String name) {
+  Future<void> _removeDocument(int index) async {
+  if (widget.caseId == null) return;
+
+  final doc = _documents[index];
+
+  final ok = await _confirmRemove(
+    context,
+    title: 'Remove document?',
+    message: '“${doc.name}” will be removed from this case.',
+  );
+
+  if (!mounted || !ok) return;
+
+  try {
+    await _documentsService.deleteDocument(doc.id);
+
+    if (!mounted) return;
+
     setState(() {
-      _documents.add(_CaseDocument(name, formatShortDate(DateTime.now())));
+      _documents.removeWhere((item) => item.id == doc.id);
     });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Document deleted successfully.')),
+    );
+  } catch (error) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not delete document: $error')),
+    );
+  }
+}
+
+
+Future<void> _uploadDocument() async {
+  debugPrint('UPLOAD BUTTON PRESSED');
+  debugPrint('CASE ID: ${widget.caseId}');
+
+  if (widget.caseId == null) {
+    debugPrint('UPLOAD STOPPED: Case ID is null');
+    return;
   }
 
-  Future<void> _removeDocument(int index) async {
-    final doc = _documents[index];
-    final ok = await _confirmRemove(
-      context,
-      title: 'Remove document?',
-      message: '“${doc.name}” will be removed from this case.',
+  try {
+    debugPrint('OPENING FILE PICKER');
+
+    final files = await FilePicker.pickFiles(
+      type: FileType.any,
     );
-    if (!mounted || !ok) return;
-    setState(() => _documents.removeAt(index));
+
+    debugPrint('FILE PICKER RESULT: $files');
+
+    if (files.isEmpty) return;
+
+    final file = files.single;
+
+    if (file.path == null || file.path!.isEmpty) {
+      throw Exception('Unable to access the selected file.');
+    }
+
+    setState(() => _documentsLoading = true);
+
+    debugPrint('UPLOADING FILE: ${file.name}');
+
+    final uploaded = await _documentsService.uploadDocument(
+      caseId: widget.caseId!,
+      file: file,
+      title: file.name.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+      documentType: 'other',
+    );
+
+    if (!mounted) return;
+
+    setState(() {
+      _documents.insert(0, _CaseDocument.fromJson(uploaded));
+      _documentsLoading = false;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Document uploaded successfully.')),
+    );
+  } catch (error, stackTrace) {
+    debugPrint('DOCUMENT UPLOAD ERROR: $error');
+    debugPrint('$stackTrace');
+
+    if (!mounted) return;
+
+    setState(() => _documentsLoading = false);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not upload document: $error')),
+    );
   }
+}
+
+Future<String?> _uploadPdfForEditCase() async {
+  if (widget.caseId == null) return null;
+
+  try {
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['pdf'],
+    );
+
+    if (files.isEmpty) return null;
+
+    final file = files.single;
+
+    if (file.path == null || file.path!.isEmpty) {
+      throw Exception('Unable to access the selected PDF.');
+    }
+
+    setState(() => _documentsLoading = true);
+
+    final uploaded = await _documentsService.uploadDocument(
+      caseId: widget.caseId!,
+      file: file,
+      title: file.name.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+      documentType: 'other',
+    );
+
+    if (!mounted) return null;
+
+    setState(() {
+      _documents.insert(0, _CaseDocument.fromJson(uploaded));
+      _documentsLoading = false;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('PDF uploaded successfully.')),
+    );
+
+    return file.name;
+  } catch (error) {
+    if (!mounted) return null;
+
+    setState(() => _documentsLoading = false);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not upload PDF: $error')),
+    );
+
+    return null;
+  }
+}
+
+Future<void> _openDocument(_CaseDocument document) async {
+  try {
+    await _documentsService.downloadAndOpenDocument(document.data);
+  } catch (error) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not open document: $error')),
+    );
+  }
+}
 
   // ---- Expenses ----
 
@@ -827,15 +1519,19 @@ Future<void> _editCase() async {
           ],
         );
       case _CaseTab.hearings:
-        return _HearingsTab(hearings: _hearings);
+        return _HearingsTab(
+          hearings: _hearings,
+          loading: _hearingsLoading,
+          onAdd: _addHearing,
+          onEdit: _editHearing,
+          onDelete: _deleteHearing,
+        );
       case _CaseTab.documents:
         return _DocumentsTab(
           documents: _documents,
-          available: [
-            for (final name in _documentLibrary)
-              if (!_documents.any((d) => d.name == name)) name,
-          ],
-          onAttach: _attachDocument,
+          loading: _documentsLoading,
+          onUpload: _uploadDocument,
+          onOpen: _openDocument,
           onRemove: _removeDocument,
         );
       case _CaseTab.expenses:
@@ -1215,42 +1911,103 @@ class _OverviewTab extends StatelessWidget {
 // TAB: HEARINGS
 // --------------------------------------------------
 
+
 class _HearingsTab extends StatelessWidget {
   final List<_Hearing> hearings;
-  const _HearingsTab({required this.hearings});
+  final bool loading;
+  final VoidCallback onAdd;
+  final ValueChanged<_Hearing> onEdit;
+  final ValueChanged<_Hearing> onDelete;
+
+  const _HearingsTab({
+    required this.hearings,
+    required this.loading,
+    required this.onAdd,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
     return _Stack(
       children: [
-        for (final h in hearings)
-          _InfoCard(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    h.label,
-                    style: _text(
-                      14,
-                      AppColors.textDark,
-                      height: 1.43,
-                      letterSpacing: -0.15,
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Add Hearing'),
+            ),
+          ],
+        ),
+
+        if (loading)
+          const Center(
+            child: CircularProgressIndicator(),
+          )
+        else if (hearings.isEmpty)
+          Center(
+            child: Text(
+              'No hearings found for this case.',
+              style: _text(14, AppColors.textMuted),
+            ),
+          )
+        else
+          for (final h in hearings)
+            _InfoCard(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          h.label,
+                          style: _text(
+                            14,
+                            AppColors.textDark,
+                            height: 1.43,
+                            letterSpacing: -0.15,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          h.isPast ? 'Past' : 'Upcoming',
+                          style: _text(
+                            12,
+                            AppColors.textMuted,
+                            height: 1.33,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  h.isPast ? 'Past' : 'Upcoming',
-                  style: _text(12, AppColors.textMuted, height: 1.33),
-                ),
-              ],
+                    IconButton(
+                      tooltip: 'Edit hearing',
+                      onPressed: () => onEdit(h),
+                      icon: const Icon(
+                        Icons.edit_outlined,
+                        size: 19,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete hearing',
+                      onPressed: () => onDelete(h),
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        size: 19,
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
       ],
     );
   }
 }
+
 
 // --------------------------------------------------
 // TAB: DOCUMENTS
@@ -1258,92 +2015,112 @@ class _HearingsTab extends StatelessWidget {
 
 class _DocumentsTab extends StatelessWidget {
   final List<_CaseDocument> documents;
-  final List<String> available;
-  final ValueChanged<String> onAttach;
+  final bool loading;
+  final VoidCallback onUpload;
+  final ValueChanged<_CaseDocument> onOpen;
   final ValueChanged<int> onRemove;
 
   const _DocumentsTab({
     required this.documents,
-    required this.available,
-    required this.onAttach,
+    required this.loading,
+    required this.onUpload,
+    required this.onOpen,
     required this.onRemove,
   });
 
   @override
   Widget build(BuildContext context) {
-    return _Stack(
+    debugPrint(
+      'DOCUMENTS: loading=$loading, '
+      'documents=${documents.length}',
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (var i = 0; i < documents.length; i++)
-          _InfoCard(
-            child: Row(
-              children: [
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      // TODO: open the document.
-                    },
-                    child: Text(
-                      documents[i].name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: _text(
-                        14,
-                        AppColors.textDark,
-                        height: 1.43,
-                        letterSpacing: -0.15,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  documents[i].dateLabel,
-                  style: _text(12, AppColors.textMuted, height: 1.33),
-                ),
-                _CardIconButton(
-                  icon: Icons.close_rounded,
-                  onTap: () => onRemove(i),
-                ),
-              ],
-            ),
-          ),
-        Container(
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(width: 1, color: AppColors.border),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: null,
-              isExpanded: true,
-              dropdownColor: AppColors.surface,
-              borderRadius: BorderRadius.circular(8),
-              hint: Text(
-                'Attach existing document…',
-                style: _text(15, AppColors.textDark, letterSpacing: -0.23),
-              ),
-              icon: const Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 20,
-                color: AppColors.textDark,
-              ),
-              style: _text(15, AppColors.textDark, letterSpacing: -0.23),
-              items: [
-                for (final name in available)
-                  DropdownMenuItem<String>(value: name, child: Text(name)),
-              ],
-              onChanged: available.isEmpty
-                  ? null
-                  : (v) {
-                      if (v != null) onAttach(v);
-                    },
-            ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: AppButton(
+            text: 'Upload Document',
+           onPressed: () {
+            print('UPLOAD BUTTON TAPPED');
+            onUpload();
+          },
+            height: 44,
+            borderRadius: 8,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
           ),
         ),
+        const SizedBox(height: 8),
+        if (loading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(
+              child: CircularProgressIndicator(),
+            ),
+          )
+        else if (documents.isEmpty)
+          _InfoCard(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  'No documents uploaded yet.',
+                  style: _text(
+                    14,
+                    AppColors.textMuted,
+                    height: 1.43,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
+          _Stack(
+            children: [
+              for (var i = 0; i < documents.length; i++)
+                _InfoCard(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onOpen(documents[i]),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                documents[i].name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: _text(
+                                  14,
+                                  AppColors.textDark,
+                                  height: 1.43,
+                                  letterSpacing: -0.15,
+                                ),
+                              ),
+                              Text(
+                                documents[i].dateLabel,
+                                style: _text(
+                                  12,
+                                  AppColors.textMuted,
+                                  height: 1.33,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _CardIconButton(
+                        icon: Icons.close_rounded,
+                        onTap: () => onRemove(i),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
       ],
     );
   }

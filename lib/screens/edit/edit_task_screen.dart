@@ -8,8 +8,13 @@ import '../forms/task_form_shared.dart';
 /// without changing anything.
 class EditTaskScreen extends StatefulWidget {
   final TaskFormData initial;
+  final List<Map<String, dynamic>> cases;
 
-  const EditTaskScreen({super.key, required this.initial});
+  const EditTaskScreen({
+    super.key,
+    required this.initial,
+    required this.cases,
+  });
 
   @override
   State<EditTaskScreen> createState() => _EditTaskScreenState();
@@ -27,6 +32,7 @@ class _EditTaskScreenState extends State<EditTaskScreen> {
   late TimeOfDay? _time;
   late String _priority;
   late String? _linkedCase;
+  late int? _linkedCaseId;
   late String _assignedTo;
 
   String? _titleError;
@@ -42,6 +48,7 @@ class _EditTaskScreenState extends State<EditTaskScreen> {
     _time = initial.time;
     _priority = initial.priority;
     _linkedCase = initial.linkedCase;
+    _linkedCaseId = initial.linkedCaseId;
     _assignedTo = initial.assignedTo;
   }
 
@@ -65,6 +72,7 @@ class _EditTaskScreenState extends State<EditTaskScreen> {
         _time != initial.time ||
         _priority != initial.priority ||
         _linkedCase != initial.linkedCase ||
+        _linkedCaseId != initial.linkedCaseId ||
         _assignedTo != initial.assignedTo;
   }
 
@@ -127,16 +135,35 @@ class _EditTaskScreenState extends State<EditTaskScreen> {
   }
 
   Future<void> _pickLinkedCase() async {
-    FocusScope.of(context).unfocus();
-    final value = await showTaskOptionSheet(
-      context,
-      title: 'Linked case',
-      options: [taskNoCaseLabel, ...taskCases],
-      selected: _linkedCase ?? taskNoCaseLabel,
-    );
-    if (!mounted || value == null) return;
-    setState(() => _linkedCase = value == taskNoCaseLabel ? null : value);
-  }
+  FocusScope.of(context).unfocus();
+
+  final caseOptions = widget.cases.map((caseItem) {
+    return caseItem['title']?.toString() ?? 'Untitled Case';
+  }).toList();
+
+  final value = await showTaskOptionSheet(
+    context,
+    title: 'Linked case',
+    options: [taskNoCaseLabel, ...caseOptions],
+    selected: _linkedCase ?? taskNoCaseLabel,
+  );
+
+  if (!mounted || value == null) return;
+
+  setState(() {
+    if (value == taskNoCaseLabel) {
+      _linkedCase = null;
+      _linkedCaseId = null;
+    } else {
+      final selectedCase = widget.cases.firstWhere(
+        (caseItem) => caseItem['title']?.toString() == value,
+      );
+
+      _linkedCase = value;
+      _linkedCaseId = selectedCase['id'] as int;
+    }
+  });
+}
 
   Future<void> _pickAssignee() async {
     FocusScope.of(context).unfocus();
@@ -205,6 +232,7 @@ class _EditTaskScreenState extends State<EditTaskScreen> {
         time: _time,
         priority: _priority,
         linkedCase: _linkedCase,
+        linkedCaseId: _linkedCaseId,
         assignedTo: _assignedTo,
       ),
     );

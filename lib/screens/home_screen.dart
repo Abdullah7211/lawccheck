@@ -1,4 +1,3 @@
-
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +7,7 @@ import '../widgets/app_bottom_nav.dart';
 import '../widgets/app_calendar.dart';
 import '../widgets/quick_actions.dart';
 import '../services/dashboard_service.dart';
-
+import 'notifications_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -28,7 +27,6 @@ class _HomeScreenState extends State<HomeScreen> {
     _dashboardFuture = _dashboardService.fetchDashboard();
   }
 
-
   DateTime? _getHearingDateTime(Map<String, dynamic> hearing) {
     final dateValue = hearing['hearing_date']?.toString();
 
@@ -40,13 +38,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final timeValue = hearing['hearing_time']?.toString();
 
     if (timeValue == null || timeValue.isEmpty) {
-      return DateTime(
-        date.year,
-        date.month,
-        date.day,
-        23,
-        59,
-      );
+      return DateTime(date.year, date.month, date.day, 23, 59);
     }
 
     final parts = timeValue.split(':');
@@ -57,18 +49,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (hour == null || minute == null) return null;
 
-    return DateTime(
-      date.year,
-      date.month,
-      date.day,
-      hour,
-      minute,
-    );
+    return DateTime(date.year, date.month, date.day, hour, minute);
   }
 
-  Map<String, dynamic>? _getNextHearing(
-    List<Map<String, dynamic>> hearings,
-  ) {
+  Map<String, dynamic>? _getNextHearing(List<Map<String, dynamic>> hearings) {
     final now = DateTime.now();
 
     final upcoming = hearings.where((hearing) {
@@ -78,15 +62,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
       final hearingDateTime = _getHearingDateTime(hearing);
 
-      return hearingDateTime != null &&
-          !hearingDateTime.isBefore(now);
+      return hearingDateTime != null && !hearingDateTime.isBefore(now);
     }).toList();
 
     if (upcoming.isEmpty) return null;
 
     upcoming.sort((a, b) {
-      return _getHearingDateTime(a)!
-          .compareTo(_getHearingDateTime(b)!);
+      return _getHearingDateTime(a)!.compareTo(_getHearingDateTime(b)!);
     });
 
     return upcoming.first;
@@ -108,7 +90,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return null;
   }
 
-  
   List<CalendarEvent> _buildCalendarEvents(DashboardData data) {
     final events = <CalendarEvent>[];
 
@@ -124,21 +105,17 @@ class _HomeScreenState extends State<HomeScreen> {
       Map<String, dynamic>? linkedCase;
 
       for (final caseData in data.cases) {
-        if (caseData['id']?.toString() ==
-            hearing['case']?.toString()) {
+        if (caseData['id']?.toString() == hearing['case']?.toString()) {
           linkedCase = caseData;
           break;
         }
       }
 
-      final caseTitle =
-          linkedCase?['title']?.toString() ?? 'Hearing';
+      final caseTitle = linkedCase?['title']?.toString() ?? 'Hearing';
 
-      final caseNumber =
-          linkedCase?['case_number']?.toString() ?? '';
+      final caseNumber = linkedCase?['case_number']?.toString() ?? '';
 
-      final courtName =
-          hearing['court_name']?.toString() ?? '';
+      final courtName = hearing['court_name']?.toString() ?? '';
 
       final subtitle = [
         caseNumber,
@@ -169,11 +146,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (taskDateTime == null) continue;
 
-      final description =
-          task['description']?.toString().trim() ?? '';
+      final description = task['description']?.toString().trim() ?? '';
 
-      final priority =
-          task['priority']?.toString().toLowerCase();
+      final priority = task['priority']?.toString().toLowerCase();
 
       events.add(
         CalendarEvent(
@@ -189,7 +164,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return events;
   }
 
-  
   List<int> _getWeeklyWorkload(DashboardData data) {
     final now = DateTime.now();
 
@@ -212,8 +186,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Count scheduled hearings.
     for (final hearing in data.hearings) {
-      if (hearing['status']?.toString().toLowerCase() !=
-          'scheduled') {
+      if (hearing['status']?.toString().toLowerCase() != 'scheduled') {
         continue;
       }
 
@@ -226,8 +199,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // Count tasks with due dates, excluding cancelled tasks.
     for (final task in data.tasks) {
-      if (task['status']?.toString().toLowerCase() ==
-          'cancelled') {
+      if (task['status']?.toString().toLowerCase() == 'cancelled') {
         continue;
       }
 
@@ -245,16 +217,13 @@ class _HomeScreenState extends State<HomeScreen> {
     return counts;
   }
 
-
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<DashboardData>(
       future: _dashboardFuture,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: CircularProgressIndicator(),
-          );
+          return const Center(child: CircularProgressIndicator());
         }
 
         if (snapshot.hasError) {
@@ -307,9 +276,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     dailyCounts: _getWeeklyWorkload(snapshot.data!),
                   ),
                   SizedBox(height: 16),
-                  AppCalendar(
-                    events: _buildCalendarEvents(snapshot.data!),
-                  ),
+                  AppCalendar(events: _buildCalendarEvents(snapshot.data!)),
                   SizedBox(height: 16),
                   QuickActions(),
                   SizedBox(height: 16),
@@ -323,7 +290,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 }
-
 
 // --------------------------------------------------
 // HEADER
@@ -389,7 +355,14 @@ class _HomeHeader extends StatelessWidget {
               ],
             ),
           ),
-          const _HeaderIcon(icon: Icons.notifications_none_rounded),
+          _HeaderIcon(
+            icon: Icons.notifications_none_rounded,
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+              );
+            },
+          ),
           const _HeaderIcon(icon: Icons.search_rounded),
           _HeaderIcon(
             icon: Icons.menu_rounded, // 3 bars instead of 3 dots
@@ -415,11 +388,7 @@ class _HeaderIcon extends StatelessWidget {
       child: SizedBox(
         width: 44,
         height: 44,
-        child: Icon(
-          icon,
-          size: 22,
-          color: const Color(0xFF0D294E),
-        ),
+        child: Icon(icon, size: 22, color: const Color(0xFF0D294E)),
       ),
     );
   }
@@ -432,10 +401,7 @@ class _NextHearingCard extends StatefulWidget {
   final Map<String, dynamic>? hearing;
   final Map<String, dynamic>? caseData;
 
-  const _NextHearingCard({
-    this.hearing,
-    this.caseData,
-  });
+  const _NextHearingCard({this.hearing, this.caseData});
 
   @override
   State<_NextHearingCard> createState() => _NextHearingCardState();
@@ -514,7 +480,6 @@ class _NextHearingCardState extends State<_NextHearingCard> {
         '${months[_currentDateTime.month - 1]}';
   }
 
-
   DateTime? get _hearingDateTime {
     final hearing = widget.hearing;
     if (hearing == null) return null;
@@ -586,7 +551,6 @@ class _NextHearingCardState extends State<_NextHearingCard> {
     return courtName;
   }
 
-
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -607,10 +571,7 @@ class _NextHearingCardState extends State<_NextHearingCard> {
             bottom: -95,
             width: 340,
             height: 340,
-            child: Image.asset(
-              'assets/image/back.png',
-              fit: BoxFit.contain,
-            ),
+            child: Image.asset('assets/image/back.png', fit: BoxFit.contain),
           ),
 
           // CARD TEXT CONTENT
@@ -746,12 +707,10 @@ class _NextHearingCardState extends State<_NextHearingCard> {
 class _WeeklyWorkload extends StatelessWidget {
   final List<int> dailyCounts;
 
-  const _WeeklyWorkload({
-    required this.dailyCounts,
-  });
+  const _WeeklyWorkload({required this.dailyCounts});
 
   double get _maxCount {
-  return dailyCounts.fold<int>(0, (a, b) => a > b ? a : b).toDouble();
+    return dailyCounts.fold<int>(0, (a, b) => a > b ? a : b).toDouble();
   }
 
   double _barHeight(int count) {
@@ -764,15 +723,7 @@ class _WeeklyWorkload extends StatelessWidget {
     return dailyCounts.fold<int>(0, (sum, count) => sum + count);
   }
 
-  static const List<String> _days = [
-    'S',
-    'M',
-    'T',
-    'W',
-    'T',
-    'F',
-    'S',
-  ];
+  static const List<String> _days = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
   @override
   Widget build(BuildContext context) {
@@ -924,10 +875,7 @@ class _RecentActivity extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: List.generate(_items.length, (index) {
-                return _ActivityRow(
-                  item: _items[index],
-                  isFirst: index == 0,
-                );
+                return _ActivityRow(item: _items[index], isFirst: index == 0);
               }),
             ),
           ),

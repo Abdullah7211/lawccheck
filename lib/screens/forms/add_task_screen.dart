@@ -8,7 +8,12 @@ export 'task_form_shared.dart' show TaskFormData;
 /// Form for creating a new task. Pops with a [TaskFormData] on save.
 /// (Editing lives in screens/edit/edit_task_screen.dart.)
 class AddTaskScreen extends StatefulWidget {
-  const AddTaskScreen({super.key});
+  final List<Map<String, dynamic>> cases;
+
+  const AddTaskScreen({
+    super.key,
+    required this.cases,
+  });
 
   @override
   State<AddTaskScreen> createState() => _AddTaskScreenState();
@@ -26,6 +31,7 @@ class _AddTaskScreenState extends State<AddTaskScreen> {
   TimeOfDay? _time;
   String _priority = taskDefaultPriority;
   String? _linkedCase;
+  int? _linkedCaseId;
   String _assignedTo = taskDefaultAssignee;
 
   String? _titleError;
@@ -105,16 +111,35 @@ class _AddTaskScreenState extends State<AddTaskScreen> {
   }
 
   Future<void> _pickLinkedCase() async {
-    FocusScope.of(context).unfocus();
-    final value = await showTaskOptionSheet(
-      context,
-      title: 'Linked case',
-      options: [taskNoCaseLabel, ...taskCases],
-      selected: _linkedCase ?? taskNoCaseLabel,
-    );
-    if (!mounted || value == null) return;
-    setState(() => _linkedCase = value == taskNoCaseLabel ? null : value);
-  }
+  FocusScope.of(context).unfocus();
+
+  final caseOptions = widget.cases.map((caseItem) {
+    return caseItem['title']?.toString() ?? 'Untitled Case';
+  }).toList();
+
+  final value = await showTaskOptionSheet(
+    context,
+    title: 'Linked case',
+    options: [taskNoCaseLabel, ...caseOptions],
+    selected: _linkedCase ?? taskNoCaseLabel,
+  );
+
+  if (!mounted || value == null) return;
+
+  setState(() {
+    if (value == taskNoCaseLabel) {
+      _linkedCase = null;
+      _linkedCaseId = null;
+    } else {
+      final selectedCase = widget.cases.firstWhere(
+        (caseItem) => caseItem['title']?.toString() == value,
+      );
+
+      _linkedCase = value;
+      _linkedCaseId = selectedCase['id'] as int;
+    }
+  });
+}
 
   Future<void> _pickAssignee() async {
     FocusScope.of(context).unfocus();
@@ -178,6 +203,7 @@ class _AddTaskScreenState extends State<AddTaskScreen> {
         priority: _priority,
         linkedCase: _linkedCase,
         assignedTo: _assignedTo,
+        linkedCaseId: _linkedCaseId,
       ),
     );
   }

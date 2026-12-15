@@ -6,6 +6,8 @@ import '../widgets/app_bottom_nav.dart';
 import 'forms/add_task_screen.dart';
 import 'edit/edit_task_screen.dart';
 import '../widgets/app_snackbar.dart';
+import '../services/tasks_service.dart';
+import '../services/cases_service.dart';
 
 // --------------------------------------------------
 // DATA
@@ -59,7 +61,7 @@ enum _TaskStatus {
 enum _TaskAction { edit, changeStatus, remove }
 
 class _TaskItem {
-  final String id;
+  final int id;
   final String title;
   final String description;
   final DateTime dueDate;
@@ -67,6 +69,7 @@ class _TaskItem {
   final _TaskPriority priority;
   final _TaskStatus status;
   final String? linkedCase;
+  final int? linkedCaseId;
   final String assignedTo;
 
   const _TaskItem({
@@ -78,6 +81,7 @@ class _TaskItem {
     this.description = '',
     this.time,
     this.linkedCase,
+    this.linkedCaseId,
     this.assignedTo = 'Me',
   });
 
@@ -107,27 +111,29 @@ class _TaskItem {
   }
 
   TaskFormData toFormData() => TaskFormData(
-        title: title,
-        description: description,
-        dueDate: dueDate,
-        time: time,
-        priority: priority.label,
-        linkedCase: linkedCase,
-        assignedTo: assignedTo,
-      );
+    title: title,
+    description: description,
+    dueDate: dueDate,
+    time: time,
+    priority: priority.label,
+    linkedCase: linkedCase,
+    linkedCaseId: linkedCaseId,
+    assignedTo: assignedTo,
+  );
 
   /// Same task (same id / status) with the edited form values applied.
   _TaskItem updatedWith(TaskFormData data) => _TaskItem(
-        id: id,
-        title: data.title,
-        description: data.description,
-        dueDate: data.dueDate,
-        time: data.time,
-        priority: _TaskPriority.fromLabel(data.priority),
-        status: status,
-        linkedCase: data.linkedCase,
-        assignedTo: data.assignedTo,
-      );
+    id: id,
+    title: data.title,
+    description: data.description,
+    dueDate: data.dueDate,
+    time: data.time,
+    priority: _TaskPriority.fromLabel(data.priority),
+    status: status,
+    linkedCase: data.linkedCase,
+    linkedCaseId: data.linkedCaseId,
+    assignedTo: data.assignedTo,
+  );
 }
 
 // --------------------------------------------------
@@ -143,32 +149,117 @@ class TasksScreen extends StatefulWidget {
 
 class _TasksScreenState extends State<TasksScreen> {
   // Replace with real data from your repository / provider later.
-  final List<_TaskItem> _tasks = [
-    _TaskItem(
-      id: 't1',
-      title: 'Renew chamber license',
-      dueDate: DateTime(2026, 10, 29),
-      priority: _TaskPriority.medium,
-      status: _TaskStatus.current,
-    ),
-    _TaskItem(
-      id: 't2',
-      title: 'Call Sabina Akter',
-      dueDate: DateTime(2026, 10, 31),
-      priority: _TaskPriority.low,
-      status: _TaskStatus.current,
-    ),
-    _TaskItem(
-      id: 't3',
-      title: 'Draft written statement',
-      dueDate: DateTime(2026, 10, 28),
-      priority: _TaskPriority.high,
-      status: _TaskStatus.pending,
-    ),
-  ];
+  final TasksService _tasksService = TasksService();
+  final CasesService _casesService = CasesService();
+
+  List<Map<String, dynamic>> _cases = [];
+  List<Map<String, dynamic>> _taskRecords = [];
+  bool _isLoading = true;
+  String? _loadError;
+  final List<_TaskItem> _tasks = [];
 
   final TextEditingController _searchController = TextEditingController();
   String _query = '';
+
+  _TaskItem? _taskFromRecord(Map<String, dynamic> record) {
+    final taskId = record['id'] as int;
+
+    final rawStatus = record['status']?.toString() ?? 'pending';
+
+    // Cancelled tasks are not displayed in the current UI.
+    if (rawStatus == 'cancelled') return null;
+
+    final status = switch (rawStatus) {
+      'in_progress' => _TaskStatus.current,
+      'completed' => _TaskStatus.completed,
+      _ => _TaskStatus.pending,
+    };
+
+    final rawPriority =
+        record['priority']?.toString().toLowerCase() ?? 'medium';
+
+    final priority = switch (rawPriority) {
+      'high' || 'urgent' => _TaskPriority.high,
+      'low' => _TaskPriority.low,
+      _ => _TaskPriority.medium,
+    };
+
+    final caseId = int.tryParse(record['case']?.toString() ?? '');
+
+    final rawTime = record['due_time']?.toString();
+    TimeOfDay? taskTime;
+
+    if (rawTime != null && rawTime.isNotEmpty) {
+      final parts = rawTime.split(':');
+
+      if (parts.length >= 2) {
+        final hour = int.tryParse(parts[0]);
+        final minute = int.tryParse(parts[1]);
+
+        if (hour != null && minute != null) {
+          taskTime = TimeOfDay(hour: hour, minute: minute);
+        }
+      }
+    }
+
+    String? linkedCase;
+
+    for (final caseItem in _cases) {
+      if (int.tryParse(caseItem['id']?.toString() ?? '') == caseId) {
+        linkedCase = caseItem['title']?.toString();
+        break;
+      }
+    }
+
+    return _TaskItem(
+      id: taskId,
+      title: record['title']?.toString() ?? '',
+      description: record['description']?.toString() ?? '',
+      dueDate:
+          DateTime.tryParse(record['due_date']?.toString() ?? '') ??
+          DateTime.now(),
+      time: taskTime,
+      priority: priority,
+      status: status,
+      linkedCase: linkedCase,
+      linkedCaseId: caseId,
+      assignedTo: 'Me',
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTasks();
+  }
+
+  Future<void> _loadTasks() async {
+    try {
+      final tasks = await _tasksService.fetchTasks();
+      final casesData = await _casesService.fetchCasesData();
+
+      if (!mounted) return;
+
+      setState(() {
+        _taskRecords = tasks;
+        _cases = casesData.cases;
+
+        _tasks
+          ..clear()
+          ..addAll(tasks.map(_taskFromRecord).whereType<_TaskItem>());
+
+        _isLoading = false;
+        _loadError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _loadError = e.toString();
+        _isLoading = false;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -195,15 +286,42 @@ class _TasksScreenState extends State<TasksScreen> {
   // Actions
   // ------------------------------------------------
 
-  void _setStatus(_TaskItem task, _TaskStatus status) {
+  Future<void> _setStatus(_TaskItem task, _TaskStatus status) async {
     if (task.status == status) return;
 
-    setState(() {
-      final index = _tasks.indexWhere((t) => t.id == task.id);
-      if (index == -1) return;
-      _tasks[index] = task.copyWith(status: status);
-    });
-    // TODO: save the new status to your repository / provider.
+    final backendStatus = switch (status) {
+      _TaskStatus.current => 'in_progress',
+      _TaskStatus.pending => 'pending',
+      _TaskStatus.completed => 'completed',
+    };
+
+    try {
+      final updatedRecord = await _tasksService.updateTask(task.id, {
+        ..._taskRecords.firstWhere((record) => record['id'] == task.id),
+        'status': backendStatus,
+      });
+
+      if (!mounted) return;
+
+      final updatedTask = _taskFromRecord(updatedRecord);
+
+      setState(() {
+        final index = _tasks.indexWhere((t) => t.id == task.id);
+        if (index != -1 && updatedTask != null) {
+          _tasks[index] = updatedTask;
+        }
+
+        final recordIndex = _taskRecords.indexWhere(
+          (record) => record['id'] == task.id,
+        );
+        if (recordIndex != -1) {
+          _taskRecords[recordIndex] = updatedRecord;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Failed to update task status: $e');
+    }
   }
 
   // Tapping the circle completes a task, or reopens a completed one.
@@ -216,48 +334,91 @@ class _TasksScreenState extends State<TasksScreen> {
     );
   }
 
+  Map<String, dynamic> _taskPayload(TaskFormData data) {
+    return {
+      'title': data.title,
+      'description': data.description,
+      'due_date': data.dueDate.toIso8601String().split('T').first,
+      'due_time': data.time == null
+          ? null
+          : '${data.time!.hour.toString().padLeft(2, '0')}:'
+                '${data.time!.minute.toString().padLeft(2, '0')}:00',
+      'priority': data.priority.toLowerCase(),
+      'status': 'in_progress',
+      'case': data.linkedCaseId,
+    };
+  }
+
   Future<void> _addTask() async {
     final result = await Navigator.of(context).push<TaskFormData>(
-      MaterialPageRoute(builder: (_) => const AddTaskScreen()),
+      MaterialPageRoute(builder: (_) => AddTaskScreen(cases: _cases)),
     );
+
     if (!mounted || result == null) return;
 
-    setState(() {
-      _tasks.insert(
-        0,
-        _TaskItem(
-          id: 't${DateTime.now().microsecondsSinceEpoch}',
-          title: result.title,
-          description: result.description,
-          dueDate: result.dueDate,
-          time: result.time,
-          priority: _TaskPriority.fromLabel(result.priority),
-          status: _TaskStatus.current,
-          linkedCase: result.linkedCase,
-          assignedTo: result.assignedTo,
-        ),
-      );
-    });
-    // TODO: create the task in your repository / provider.
+    try {
+      final createdTask = await _tasksService.createTask(_taskPayload(result));
 
-    _showMessage('Task added');
+      if (!mounted) return;
+
+      final newTask = _taskFromRecord(createdTask);
+
+      if (newTask != null) {
+        setState(() {
+          _taskRecords.insert(0, createdTask);
+          _tasks.insert(0, newTask);
+        });
+      }
+
+      _showMessage('Task added');
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Failed to add task: $e');
+    }
   }
 
   Future<void> _editTask(_TaskItem task) async {
     final result = await Navigator.of(context).push<TaskFormData>(
       MaterialPageRoute(
-        builder: (_) => EditTaskScreen(initial: task.toFormData()),
+        builder: (_) =>
+            EditTaskScreen(initial: task.toFormData(), cases: _cases),
       ),
     );
+
     if (!mounted || result == null) return;
 
-    setState(() {
-      final index = _tasks.indexWhere((t) => t.id == task.id);
-      if (index != -1) _tasks[index] = task.updatedWith(result);
-    });
-    // TODO: save the updated task to your repository / provider.
+    try {
+      final updatedRecord = await _tasksService.updateTask(
+        task.id,
+        _taskPayload(result)
+          ..['status'] = _taskRecords.firstWhere(
+            (record) => record['id'] == task.id,
+          )['status'],
+      );
 
-    _showMessage('Task updated');
+      if (!mounted) return;
+
+      final updatedTask = _taskFromRecord(updatedRecord);
+
+      setState(() {
+        final index = _tasks.indexWhere((t) => t.id == task.id);
+        if (index != -1 && updatedTask != null) {
+          _tasks[index] = updatedTask;
+        }
+
+        final recordIndex = _taskRecords.indexWhere(
+          (record) => record['id'] == task.id,
+        );
+        if (recordIndex != -1) {
+          _taskRecords[recordIndex] = updatedRecord;
+        }
+      });
+
+      _showMessage('Task updated');
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Failed to update task: $e');
+    }
   }
 
   Future<void> _showTaskActions(_TaskItem task) async {
@@ -305,9 +466,7 @@ class _TasksScreenState extends State<TasksScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         title: const Text(
           'Remove task?',
           style: TextStyle(
@@ -340,20 +499,28 @@ class _TasksScreenState extends State<TasksScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text(
-              'Remove',
-              style: TextStyle(color: _errorColor),
-            ),
+            child: const Text('Remove', style: TextStyle(color: _errorColor)),
           ),
         ],
       ),
     );
     if (!mounted || confirmed != true) return;
 
-    setState(() => _tasks.removeWhere((t) => t.id == task.id));
-    // TODO: delete the task in your repository / provider.
+    try {
+      await _tasksService.deleteTask(task.id);
 
-    _showMessage('Task removed');
+      if (!mounted) return;
+
+      setState(() {
+        _tasks.removeWhere((t) => t.id == task.id);
+        _taskRecords.removeWhere((record) => record['id'] == task.id);
+      });
+
+      _showMessage('Task removed');
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Failed to remove task: $e');
+    }
   }
 
   // ------------------------------------------------
@@ -390,7 +557,26 @@ class _TasksScreenState extends State<TasksScreen> {
 
             // Scrollable sections
             Expanded(
-              child: (isSearching && tasks.isEmpty)
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _loadError != null
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            'Could not load tasks.',
+                            style: TextStyle(
+                              color: AppColors.textDark,
+                              fontSize: 15,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          AppButton(text: 'Retry', onPressed: _loadTasks),
+                        ],
+                      ),
+                    )
+                  : (isSearching && tasks.isEmpty)
                   ? const _EmptyState()
                   : ListView(
                       keyboardDismissBehavior:
@@ -646,9 +832,7 @@ class _TaskCard extends StatelessWidget {
                     shape: BoxShape.circle,
                     border: Border.all(
                       width: 1,
-                      color: isDone
-                          ? AppColors.textNavy
-                          : AppColors.textMuted,
+                      color: isDone ? AppColors.textNavy : AppColors.textMuted,
                     ),
                   ),
                   child: isDone
@@ -676,16 +860,13 @@ class _TaskCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: isDone
-                          ? AppColors.textMuted
-                          : AppColors.textDark,
+                      color: isDone ? AppColors.textMuted : AppColors.textDark,
                       fontSize: 15,
                       fontFamily: 'SF Pro',
                       fontWeight: FontWeight.w500,
                       height: 1.50,
                       letterSpacing: -0.23,
-                      decoration:
-                          isDone ? TextDecoration.lineThrough : null,
+                      decoration: isDone ? TextDecoration.lineThrough : null,
                     ),
                   ),
                   Text.rich(

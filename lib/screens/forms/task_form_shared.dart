@@ -9,13 +9,18 @@ import '../../widgets/app_button.dart';
 
 /// What the add / edit form hands back when saved.
 /// The screen pops with this object: `Navigator.pop(context, data)`.
+
 class TaskFormData {
   final String title;
   final String description;
   final DateTime dueDate;
   final TimeOfDay? time;
-  final String priority; // 'High' | 'Medium' | 'Low'
-  final String? linkedCase; // null = no linked case
+  final String priority;
+
+  // Display name and backend ID of the linked case.
+  final String? linkedCase;
+  final int? linkedCaseId;
+
   final String assignedTo;
 
   const TaskFormData({
@@ -25,9 +30,11 @@ class TaskFormData {
     required this.time,
     required this.priority,
     required this.linkedCase,
+    required this.linkedCaseId,
     required this.assignedTo,
   });
 }
+
 
 const List<String> taskPriorityOptions = ['High', 'Medium', 'Low'];
 const String taskDefaultPriority = 'Medium';
