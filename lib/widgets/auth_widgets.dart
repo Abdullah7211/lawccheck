@@ -100,9 +100,16 @@ class FieldLabel extends StatelessWidget {
 }
 
 class LabeledTextField extends StatelessWidget {
-  const LabeledTextField({super.key, required this.label, required this.hint});
+  const LabeledTextField({
+    super.key,
+    required this.label,
+    required this.hint,
+    this.controller,
+  });
+
   final String label;
   final String hint;
+  final TextEditingController? controller;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -116,6 +123,7 @@ class LabeledTextField extends StatelessWidget {
             decoration: _boxDecoration(),
             alignment: Alignment.center,
             child: TextField(
+              controller: controller,
               style: _inter(14, FontWeight.w500, AppColors.textDark),
               decoration: _fieldDecoration(
                   hint, _inter(12, FontWeight.w600, AppColors.textMuted, 1.2)),

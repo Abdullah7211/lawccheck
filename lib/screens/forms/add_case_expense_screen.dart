@@ -8,7 +8,9 @@ import '../../widgets/app_button.dart';
 // DATA + HELPERS
 // --------------------------------------------------
 
+
 class CaseExpense {
+  final int? id;
   final String title;
   final double amount;
   final DateTime date;
@@ -16,6 +18,7 @@ class CaseExpense {
   final String type;
 
   const CaseExpense({
+    this.id,
     required this.title,
     required this.amount,
     required this.date,
@@ -23,6 +26,7 @@ class CaseExpense {
     required this.type,
   });
 }
+
 
 const List<String> kExpenseCategories = [
   'Travel',

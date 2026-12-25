@@ -5,22 +5,27 @@ import '../widgets/app_button.dart';
 import '../widgets/app_bottom_nav.dart';
 import '../widgets/pdf_actions.dart';
 import 'details/pdf_details_screen.dart';
+import '../../services/documents_service.dart';
+import '../../services/cases_service.dart';
 
 // --------------------------------------------------
 // DATA
 // --------------------------------------------------
+
 
 class _PdfItem {
   final int id;
   final String fileName;
   final String date;
   final List<String> cases;
+  final Map<String, dynamic> document;
 
   const _PdfItem({
     required this.id,
     required this.fileName,
     required this.date,
     required this.cases,
+    required this.document,
   });
 
   _PdfItem copyWith({String? fileName, List<String>? cases}) {
@@ -29,11 +34,14 @@ class _PdfItem {
       fileName: fileName ?? this.fileName,
       date: date,
       cases: cases ?? this.cases,
+      document: document,
     );
   }
 
-  String get subtitle => cases.isEmpty ? date : '$date · ${cases.join(', ')}';
+  String get subtitle =>
+      cases.isEmpty ? date : '$date · ${cases.join(', ')}';
 }
+
 
 // --------------------------------------------------
 // SCREEN
@@ -47,39 +55,95 @@ class PdfScreen extends StatefulWidget {
 }
 
 class _PdfScreenState extends State<PdfScreen> {
-  // Demo data. Later, replace this with repository/provider data.
-  final List<_PdfItem> _allPdfs = [
-    const _PdfItem(
-      id: 1,
-      fileName: 'Plaint_Rahman_v_Karim.pdf',
-      date: '28 Sept',
-      cases: ['Rahman vs Karim'],
-    ),
-    const _PdfItem(
-      id: 2,
-      fileName: 'Title_Deed_Plot42.pdf',
-      date: '13 Oct',
-      cases: ['Property Ownership Dispute'],
-    ),
-    const _PdfItem(
-      id: 3,
-      fileName: 'Supply_Agreement.pdf',
-      date: '19 Oct',
-      cases: ['Commercial Contract Matter', 'Property Ownership Dispute'],
-    ),
-  ];
 
   // Available cases for linking documents.
-  final List<String> _availableCases = [
-    'Rahman vs Karim',
-    'Property Ownership Dispute',
-    'Commercial Contract Matter',
-    'Akter Family Settlement',
-  ];
+  final DocumentsService _documentsService = DocumentsService();
+  final CasesService _casesService = CasesService();
+
+  Future<void> _loadPdfData() async {
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
+
+    try {
+      final documents = await _documentsService.fetchDocuments();
+      final casesData = await _casesService.fetchCasesData();
+
+      if (!mounted) return;
+
+      setState(() {
+        final caseNamesById = {
+          for (final c in casesData.cases)
+            c['id']: c['title']?.toString() ?? '',
+        };
+
+        _availableCases = caseNamesById.values
+            .where((title) => title.isNotEmpty)
+            .toList();
+
+        _caseIdsByName
+          ..clear()
+          ..addEntries(
+            casesData.cases
+                .where((c) => c['id'] is int && c['title'] != null)
+                .map(
+                  (c) => MapEntry(
+                    c['title'].toString(),
+                    c['id'] as int,
+                  ),
+                ),
+          );
+
+        _allPdfs
+          ..clear()
+          ..addAll(
+            documents.map((doc) {
+              final linkedIds = (doc['cases'] as List?) ?? [];
+
+              return _PdfItem(
+                id: doc['id'] as int,
+                fileName: doc['title']?.toString() ?? 'Untitled',
+                date: doc['uploaded_at']?.toString().split('T').first ?? '',
+                cases: linkedIds
+                    .map((id) => caseNamesById[id] ?? '')
+                    .where((title) => title.isNotEmpty)
+                    .toList(),
+                document: Map<String, dynamic>.from(doc),
+              );
+            }),
+          );
+
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _isLoading = false;
+        _loadError = e.toString();
+      });
+    }
+  }
+
+  final List<_PdfItem> _allPdfs = [];
+
+  bool _isLoading = true;
+  String? _loadError;
+
+  List<String> _availableCases = [];
+
+  final Map<String, int> _caseIdsByName = {};
 
   final TextEditingController _searchController = TextEditingController();
 
   String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPdfData();
+  }
 
   @override
   void dispose() {
@@ -158,14 +222,43 @@ class _PdfScreenState extends State<PdfScreen> {
   }
 
   Future<void> _linkCases(_PdfItem item) async {
-    final result = await showLinkCasesSheet(
-      context,
-      availableCases: _availableCases,
-      selected: item.cases,
+  final result = await showLinkCasesSheet(
+    context,
+    availableCases: _availableCases,
+    selected: item.cases,
+  );
+
+  if (!mounted || result == null) return;
+
+  final caseIds = <int>[];
+
+  for (final name in result) {
+    final id = _caseIdsByName[name];
+
+    if (id == null) {
+      _showMessage('Could not find the selected case: $name');
+      return;
+    }
+
+    caseIds.add(id);
+  }
+
+  try {
+    await _documentsService.updateDocumentCases(
+      documentId: item.id,
+      caseIds: caseIds,
     );
 
-    if (result != null) _applyCases(item.id, result);
+    if (!mounted) return;
+
+    _applyCases(item.id, result);
+    _showMessage('Linked cases updated.');
+  } catch (e) {
+    if (!mounted) return;
+
+    _showMessage('Failed to update linked cases: $e');
   }
+}
 
   Future<void> _remove(_PdfItem item) async {
     final confirmed = await showRemovePdfDialog(
@@ -176,25 +269,50 @@ class _PdfScreenState extends State<PdfScreen> {
     if (confirmed) _applyRemove(item.id);
   }
 
-  void _download(_PdfItem item) {
-    // TODO: Implement PDF download.
-    _showMessage('Downloading ${item.fileName}…');
-  }
+  Future<void> _download(_PdfItem item) async {
+  try {
+    final savedPath = await _documentsService.downloadDocumentToDevice(
+      item.document,
+    );
 
-  void _onMenuAction(_PdfItem item, PdfMenuAction action) {
-    switch (action) {
-      case PdfMenuAction.open:
-        _openPdfDetails(item);
-      case PdfMenuAction.download:
-        _download(item);
-      case PdfMenuAction.rename:
-        _rename(item);
-      case PdfMenuAction.linkCases:
-        _linkCases(item);
-      case PdfMenuAction.remove:
-        _remove(item);
+    if (!mounted) return;
+
+    if (savedPath == null) {
+      _showMessage('Download cancelled.');
+    } else {
+      _showMessage('PDF saved successfully.');
     }
+  } catch (e) {
+    if (!mounted) return;
+
+    _showMessage('Failed to download PDF: $e');
   }
+}
+
+Future<void> _openDocument(_PdfItem item) async {
+  try {
+    await _documentsService.downloadAndOpenDocument(item.document);
+  } catch (e) {
+    if (!mounted) return;
+    _showMessage('Failed to open document: $e');
+  }
+}
+
+void _onMenuAction(_PdfItem item, PdfMenuAction action) {
+  switch (action) {
+    case PdfMenuAction.open:
+      _openDocument(item);
+    case PdfMenuAction.download:
+      _download(item);
+    case PdfMenuAction.rename:
+      _rename(item);
+    case PdfMenuAction.linkCases:
+      _linkCases(item);
+    case PdfMenuAction.remove:
+      _remove(item);
+  }
+}
+
 
   // ------------------------------------------------
   // OPEN PDF DETAILS
@@ -258,9 +376,26 @@ class _PdfScreenState extends State<PdfScreen> {
 
             // PDF list.
             Expanded(
-              child: pdfs.isEmpty
-                  ? const _EmptyState()
-                  : ListView.separated(
+              child: _isLoading
+                ? const Center(
+                    child: CircularProgressIndicator(),
+                  )
+                : _loadError != null
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('Failed to load documents.'),
+                            TextButton(
+                              onPressed: _loadPdfData,
+                              child: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      )
+                    : pdfs.isEmpty
+                        ? const _EmptyState()
+                        : ListView.separated(
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: EdgeInsets.fromLTRB(
@@ -276,7 +411,7 @@ class _PdfScreenState extends State<PdfScreen> {
 
                         return _PdfCard(
                           item: item,
-                          onOpen: () => _openPdfDetails(item),
+                          onOpen: () => _openDocument(item),
                           onMenuAction: (action) => _onMenuAction(item, action),
                         );
                       },

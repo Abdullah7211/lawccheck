@@ -8,6 +8,7 @@ import '../../services/cases_service.dart';
 import '../../services/documents_service.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../services/dashboard_service.dart';
+import '../../services/case_records_service.dart';
 
 // --------------------------------------------------
 // SHARED STYLES
@@ -394,11 +395,22 @@ class CaseDetailsScreen extends StatefulWidget {
   State<CaseDetailsScreen> createState() => _CaseDetailsScreenState();
 }
 
+class _CaseNote {
+  final int id;
+  final String content;
+
+  const _CaseNote({
+    required this.id,
+    required this.content,
+  });
+}
+
 class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
   final CasesService _casesService = CasesService();
   final DocumentsService _documentsService = DocumentsService();
   _CaseTab _tab = _CaseTab.overview;
   final DashboardService _dashboardService = DashboardService();
+  final CaseRecordsService _caseRecordsService = CaseRecordsService();
 
   // 1 = moving to a tab on the right, -1 = moving to a tab on the left.
   int _slideDirection = 1;
@@ -431,19 +443,37 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
 
   bool _documentsLoading = false;
 
-  final List<CaseExpense> _expenses = [
-    CaseExpense(
-      title: 'Court filing fee',
-      amount: 2500,
-      date: DateTime(DateTime.now().year, 10, 25),
-      category: 'Court fees',
-      type: 'Personal',
-    ),
-  ];
+  final List<CaseExpense> _expenses = [];
 
-  final List<String> _notes = ['sewer', 'Client to bring original invoices.'];
+  final List<_CaseNote> _notes = [];
 
   final TextEditingController _noteController = TextEditingController();
+
+  CaseExpense _expenseFromJson(Map<String, dynamic> json) {
+  return CaseExpense(
+    id: int.parse(json['id'].toString()),
+    title: json['title'].toString(),
+    amount: double.tryParse(json['amount'].toString()) ?? 0,
+    date: DateTime.tryParse(json['date'].toString()) ?? DateTime.now(),
+    category: json['category'].toString(),
+    type: json['type'].toString(),
+  );
+}
+
+_CaseNote _noteFromJson(Map<String, dynamic> json) {
+  return _CaseNote(
+    id: int.parse(json['id'].toString()),
+    content: json['content'].toString(),
+  );
+}
+
+String _dateForApi(DateTime date) {
+  final year = date.year.toString().padLeft(4, '0');
+  final month = date.month.toString().padLeft(2, '0');
+  final day = date.day.toString().padLeft(2, '0');
+
+  return '$year-$month-$day';
+}
 
   @override
   void initState() {
@@ -490,7 +520,37 @@ class _CaseDetailsScreenState extends State<CaseDetailsScreen> {
     }
         _loadDocuments();
         _loadHearings();
+        _loadCaseRecords();
   }
+
+Future<void> _loadCaseRecords() async {
+  final id = widget.caseId;
+  if (id == null) return;
+
+  try {
+    final expenses = await _caseRecordsService.fetchExpenses(id);
+    final notes = await _caseRecordsService.fetchNotes(id);
+
+    if (!mounted) return;
+
+    setState(() {
+      _expenses
+        ..clear()
+        ..addAll(expenses.map(_expenseFromJson));
+
+      _notes
+        ..clear()
+        ..addAll(notes.map(_noteFromJson));
+    });
+  } catch (e) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Unable to load case expenses and notes: $e')),
+    );
+  }
+}
+
 Future<void> _loadHearings() async {
   final caseId = widget.caseId;
 
@@ -1326,78 +1386,217 @@ Future<void> _openDocument(_CaseDocument document) async {
   // ---- Expenses ----
 
   Future<void> _addExpense() async {
-    final result = await Navigator.of(context).push<CaseExpense>(
-      MaterialPageRoute(builder: (_) => const AddCaseExpenseScreen()),
+  final caseId = widget.caseId;
+
+  if (caseId == null) return;
+
+  final result = await Navigator.of(context).push<CaseExpense>(
+    MaterialPageRoute(
+      builder: (_) => const AddCaseExpenseScreen(),
+    ),
+  );
+
+  if (!mounted || result == null) return;
+
+  try {
+    final response = await _caseRecordsService.createExpense(
+      caseId,
+      {
+        'title': result.title,
+        'amount': result.amount.toStringAsFixed(2),
+        'date': _dateForApi(result.date),
+        'category': result.category,
+        'type': result.type,
+      },
     );
-    if (!mounted || result == null) return;
-    setState(() => _expenses.add(result));
+
+    if (!mounted) return;
+
+    setState(() {
+      _expenses.insert(0, _expenseFromJson(response));
+    });
+  } catch (e) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Unable to save expense: $e')),
+    );
   }
+}
 
   Future<void> _expenseActions(int index) async {
-    final expense = _expenses[index];
-    final action = await _showItemActions(
-      context,
-      title: expense.title,
-      editLabel: 'Edit expense',
-      removeLabel: 'Remove expense',
-    );
-    if (!mounted || action == null) return;
+  final expense = _expenses[index];
+  final caseId = widget.caseId;
 
-    if (action == _ItemAction.edit) {
-      final result = await Navigator.of(context).push<CaseExpense>(
-        MaterialPageRoute(
-          builder: (_) => AddCaseExpenseScreen(initial: expense),
-        ),
+  final action = await _showItemActions(
+    context,
+    title: expense.title,
+    editLabel: 'Edit expense',
+    removeLabel: 'Remove expense',
+  );
+
+  if (!mounted || action == null) return;
+
+  if (action == _ItemAction.edit) {
+    final result = await Navigator.of(context).push<CaseExpense>(
+      MaterialPageRoute(
+        builder: (_) => AddCaseExpenseScreen(initial: expense),
+      ),
+    );
+
+    if (!mounted || result == null) return;
+    if (caseId == null || expense.id == null) return;
+
+    try {
+      final response = await _caseRecordsService.updateExpense(
+        expense.id!,
+        caseId,
+        {
+          'title': result.title,
+          'amount': result.amount.toStringAsFixed(2),
+          'date': _dateForApi(result.date),
+          'category': result.category,
+          'type': result.type,
+        },
       );
-      if (!mounted || result == null) return;
-      setState(() => _expenses[index] = result);
-    } else {
-      final ok = await _confirmRemove(
-        context,
-        title: 'Remove expense?',
-        message:
-            '“${expense.title}” (${formatTaka(expense.amount)}) will be removed from this case.',
+
+      if (!mounted) return;
+
+      setState(() {
+        _expenses[index] = _expenseFromJson(response);
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to update expense: $e')),
       );
-      if (!mounted || !ok) return;
-      setState(() => _expenses.removeAt(index));
+    }
+  } else {
+    final ok = await _confirmRemove(
+      context,
+      title: 'Remove expense?',
+      message:
+          '“${expense.title}” (${formatTaka(expense.amount)}) will be removed from this case.',
+    );
+
+    if (!mounted || !ok) return;
+    if (expense.id == null) return;
+
+    try {
+      await _caseRecordsService.deleteExpense(expense.id!);
+
+      if (!mounted) return;
+
+      setState(() {
+        _expenses.removeAt(index);
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to delete expense: $e')),
+      );
     }
   }
-
+}
   // ---- Notes ----
 
-  void _addNote() {
-    final note = _noteController.text.trim();
-    if (note.isEmpty) return;
+  Future<void> _addNote() async {
+  final content = _noteController.text.trim();
+  final caseId = widget.caseId;
+
+  if (content.isEmpty || caseId == null) return;
+
+  try {
+    final response = await _caseRecordsService.createNote(
+      caseId,
+      content,
+    );
+
+    if (!mounted) return;
+
     setState(() {
-      _notes.add(note);
+      _notes.insert(0, _noteFromJson(response));
       _noteController.clear();
     });
+  } catch (e) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Unable to save note: $e')),
+    );
   }
+}
 
   Future<void> _noteActions(int index) async {
-    final note = _notes[index];
-    final action = await _showItemActions(
-      context,
-      title: 'Note',
-      editLabel: 'Edit note',
-      removeLabel: 'Remove note',
-    );
-    if (!mounted || action == null) return;
+  final note = _notes[index];
 
-    if (action == _ItemAction.edit) {
-      final updated = await _showEditNoteSheet(context, note);
-      if (!mounted || updated == null) return;
-      setState(() => _notes[index] = updated);
-    } else {
-      final ok = await _confirmRemove(
-        context,
-        title: 'Remove note?',
-        message: 'This note will be removed from the case.',
+  final action = await _showItemActions(
+    context,
+    title: 'Note',
+    editLabel: 'Edit note',
+    removeLabel: 'Remove note',
+  );
+
+  if (!mounted || action == null) return;
+
+  if (action == _ItemAction.edit) {
+    final updated = await _showEditNoteSheet(
+      context,
+      note.content,
+    );
+
+    if (!mounted || updated == null) return;
+
+    try {
+      await _caseRecordsService.updateNote(
+        note.id,
+        widget.caseId!,
+        updated,
       );
-      if (!mounted || !ok) return;
-      setState(() => _notes.removeAt(index));
+
+      if (!mounted) return;
+
+      setState(() {
+        _notes[index] = _CaseNote(
+          id: note.id,
+          content: updated,
+        );
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to update note: $e')),
+      );
+    }
+  } else {
+    final ok = await _confirmRemove(
+      context,
+      title: 'Remove note?',
+      message: 'This note will be removed from the case.',
+    );
+
+    if (!mounted || !ok) return;
+
+    try {
+      await _caseRecordsService.deleteNote(note.id);
+
+      if (!mounted) return;
+
+      setState(() {
+        _notes.removeAt(index);
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to delete note: $e')),
+      );
     }
   }
+}
 
   // ---- PDF ----
 
@@ -1414,7 +1613,7 @@ Future<void> _openDocument(_CaseDocument document) async {
           judge: _judge,
           opposingParty: _opposingParty,
           hearings: [for (final h in _hearings) h.label],
-          notes: List<String>.of(_notes),
+          notes: [for (final note in _notes) note.content],
           documents: [for (final d in _documents) d.name],
           expenses: List<CaseExpense>.of(_expenses),
         ),
@@ -1543,7 +1742,7 @@ Future<void> _openDocument(_CaseDocument document) async {
         );
       case _CaseTab.notes:
         return _NotesTab(
-          notes: _notes,
+          notes: [for (final note in _notes) note.content],
           controller: _noteController,
           onAdd: _addNote,
           onMore: _noteActions,

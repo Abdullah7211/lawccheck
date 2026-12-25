@@ -1,13 +1,11 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-
-import '../widgets/app_bottom_nav.dart';
-
 import '../widgets/app_calendar.dart';
 import '../widgets/quick_actions.dart';
 import '../services/dashboard_service.dart';
 import 'notifications_screen.dart';
+import 'global_search_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -25,6 +23,11 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _dashboardFuture = _dashboardService.fetchDashboard();
+  }
+  void _retryDashboard() {
+    setState(() {
+      _dashboardFuture = _dashboardService.fetchDashboard();
+    });
   }
 
   DateTime? _getHearingDateTime(Map<String, dynamic> hearing) {
@@ -230,9 +233,33 @@ class _HomeScreenState extends State<HomeScreen> {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Text(
-                'Unable to load dashboard.\n${snapshot.error}',
-                textAlign: TextAlign.center,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.cloud_off_outlined,
+                    size: 48,
+                    color: Colors.grey,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Unable to load dashboard',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    snapshot.error.toString(),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton(
+                    onPressed: _retryDashboard,
+                    child: const Text('Try Again'),
+                  ),
+                ],
               ),
             ),
           );
@@ -253,35 +280,42 @@ class _HomeScreenState extends State<HomeScreen> {
           color: const Color(0xFFF5F4F0),
           child: SafeArea(
             bottom: false,
-            child: SingleChildScrollView(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                8,
-                16,
-                AppBottomNav.contentBottomSpace(context),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _HomeHeader(
-                    name: displayName.isEmpty ? 'Advocate' : displayName,
-                  ),
-                  SizedBox(height: 10),
-                  _NextHearingCard(
-                    hearing: _getNextHearing(snapshot.data!.hearings),
-                    caseData: _getNextHearingCase(snapshot.data!),
-                  ),
-                  SizedBox(height: 10),
-                  _WeeklyWorkload(
-                    dailyCounts: _getWeeklyWorkload(snapshot.data!),
-                  ),
-                  SizedBox(height: 16),
-                  AppCalendar(events: _buildCalendarEvents(snapshot.data!)),
-                  SizedBox(height: 16),
-                  QuickActions(),
-                  SizedBox(height: 16),
-                  _RecentActivity(),
-                ],
+            child: RefreshIndicator(
+              onRefresh: () async {
+                final future = _dashboardService.fetchDashboard();
+
+                setState(() {
+                  _dashboardFuture = future;
+                });
+
+                await future;
+              },
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(bottom: 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _HomeHeader(
+                      name: displayName.isEmpty ? 'Advocate' : displayName,
+                    ),
+                    SizedBox(height: 10),
+                    _NextHearingCard(
+                      hearing: _getNextHearing(snapshot.data!.hearings),
+                      caseData: _getNextHearingCase(snapshot.data!),
+                    ),
+                    SizedBox(height: 10),
+                    _WeeklyWorkload(
+                      dailyCounts: _getWeeklyWorkload(snapshot.data!),
+                    ),
+                    SizedBox(height: 16),
+                    AppCalendar(events: _buildCalendarEvents(snapshot.data!)),
+                    SizedBox(height: 16),
+                    QuickActions(),
+                    SizedBox(height: 16),
+                    _RecentActivity(),
+                  ],
+                ),
               ),
             ),
           ),
@@ -294,6 +328,18 @@ class _HomeScreenState extends State<HomeScreen> {
 // --------------------------------------------------
 // HEADER
 // --------------------------------------------------
+
+String _getGreeting() {
+  final hour = DateTime.now().hour;
+
+  if (hour < 12) {
+    return 'Good morning';
+  } else if (hour < 17) {
+    return 'Good afternoon';
+  } else {
+    return 'Good evening';
+  }
+}
 
 class _HomeHeader extends StatelessWidget {
   final String name;
@@ -333,7 +379,7 @@ class _HomeHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Good afternoon',
+                  _getGreeting(),
                   style: TextStyle(
                     color: Color(0xFF727B86),
                     fontSize: 12,
@@ -363,7 +409,16 @@ class _HomeHeader extends StatelessWidget {
               );
             },
           ),
-          const _HeaderIcon(icon: Icons.search_rounded),
+          _HeaderIcon(
+            icon: Icons.search_rounded,
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const GlobalSearchScreen(),
+                ),
+              );
+            },
+          ),
           _HeaderIcon(
             icon: Icons.menu_rounded, // 3 bars instead of 3 dots
             onTap: () => Scaffold.of(context).openDrawer(),
@@ -827,30 +882,11 @@ class _ActivityItem {
 class _RecentActivity extends StatelessWidget {
   const _RecentActivity();
 
-  static const List<_ActivityItem> _items = [
-    _ActivityItem(
-      name: 'Nadia',
-      action: 'uploaded Witness_Statement.pdf',
-      meta: 'CS-2024/077 · 12m ago',
-    ),
-    _ActivityItem(
-      name: 'Imran',
-      action: 'completed "Collect exhibits"',
-      meta: 'CS-2023/310 · 1h ago',
-    ),
-    _ActivityItem(
-      name: 'Nusrat Traders',
-      action: 'paid invoice #1042',
-      meta: 'Billing · 3h ago',
-    ),
-  ];
-
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
       child: Column(
-        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
@@ -866,118 +902,24 @@ class _RecentActivity extends StatelessWidget {
           const SizedBox(height: 12),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.only(left: 20),
-            decoration: const BoxDecoration(
-              border: Border(
-                left: BorderSide(width: 1, color: Color(0xFFF5F4F0)),
-              ),
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: List.generate(_items.length, (index) {
-                return _ActivityRow(item: _items[index], isFirst: index == 0);
-              }),
+            child: const Center(
+              child: Text(
+                'No recent activity yet.',
+                style: TextStyle(
+                  color: Color(0xFF727B86),
+                  fontSize: 13,
+                  fontFamily: 'Inter',
+                ),
+              ),
             ),
           ),
         ],
       ),
-    );
-  }
-}
-
-class _ActivityRow extends StatelessWidget {
-  final _ActivityItem item;
-  final bool isFirst;
-
-  const _ActivityRow({required this.item, required this.isFirst});
-
-  @override
-  Widget build(BuildContext context) {
-    final double topPadding = isFirst ? 0 : 16;
-
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Padding(
-          padding: EdgeInsets.only(top: topPadding),
-          child: SizedBox(
-            width: double.infinity,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: item.name,
-                        style: const TextStyle(
-                          color: Color(0xFF0D294E),
-                          fontSize: 14,
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w600,
-                          height: 1.43,
-                        ),
-                      ),
-                      const TextSpan(
-                        text: ' ',
-                        style: TextStyle(
-                          color: Color(0xFF0D294E),
-                          fontSize: 14,
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w400,
-                          height: 1.43,
-                        ),
-                      ),
-                      TextSpan(
-                        text: item.action,
-                        style: const TextStyle(
-                          color: Color(0xFF202B38),
-                          fontSize: 14,
-                          fontFamily: 'Inter',
-                          fontWeight: FontWeight.w400,
-                          height: 1.43,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Text(
-                  item.meta,
-                  style: const TextStyle(
-                    color: Color(0xFF202B38),
-                    fontSize: 12,
-                    fontFamily: 'Inter',
-                    fontWeight: FontWeight.w400,
-                    height: 1.33,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-
-        // Timeline dot (10px fill + 4px navy ring)
-        Positioned(
-          left: -26,
-          top: topPadding + 6,
-          child: Container(
-            width: 10,
-            height: 10,
-            decoration: const BoxDecoration(
-              color: Color(0xFFF5F4F0),
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: Color(0xFF0D294E),
-                  blurRadius: 0,
-                  offset: Offset(0, 0),
-                  spreadRadius: 4,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

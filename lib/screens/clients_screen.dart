@@ -7,6 +7,7 @@ import '../widgets/app_snackbar.dart';
 import 'edit/edit_client_screen.dart';
 import 'forms/add_client_screen.dart';
 import 'details/client_details_screen.dart';
+import '../services/clients_service.dart';
 
 // --------------------------------------------------
 // DATA
@@ -17,13 +18,10 @@ const Color _errorColor = Color(0xFFC0392B);
 enum _ClientAction { edit, remove }
 
 class _ClientItem {
+  final int id; // Real Django database ID
   final String name;
-  final String clientId;
   final String phone;
-  final int caseCount;
-
-  // Extra details used by the Edit Client form. Replace with real data from
-  // your repository / provider later.
+  final int caseCount = 0;
   final String email;
   final String clientType;
   final String whatsapp;
@@ -31,11 +29,12 @@ class _ClientItem {
   final String preferredContact;
   final String notes;
 
+  String get clientId => 'CL-${id.toString().padLeft(3, '0')}';
+
   const _ClientItem({
+    required this.id,
     required this.name,
-    required this.clientId,
     required this.phone,
-    required this.caseCount,
     this.email = '',
     this.clientType = 'Individual',
     this.whatsapp = '',
@@ -44,20 +43,31 @@ class _ClientItem {
     this.notes = '',
   });
 
-  /// A brand new client from the Add Client form (no cases yet).
-  factory _ClientItem.fromFormData(String clientId, ClientFormData data) {
+  factory _ClientItem.fromApi(Map<String, dynamic> data) {
     return _ClientItem(
-      name: data.name,
-      clientId: clientId,
-      phone: data.phone,
-      caseCount: 0,
-      email: data.email,
-      clientType: data.clientType,
-      whatsapp: data.whatsapp,
-      address: data.address,
-      preferredContact: data.preferredContact,
-      notes: data.notes,
+      id: data['id'] as int,
+      name: data['full_name'] ?? '',
+      phone: data['phone_number'] ?? '',
+      email: data['email'] ?? '',
+      clientType: data['client_type'] ?? 'Individual',
+      whatsapp: data['whatsapp_number'] ?? '',
+      address: data['address'] ?? '',
+      preferredContact: data['preferred_contact'] ?? 'Phone',
+      notes: data['notes'] ?? '',
     );
+  }
+
+  Map<String, dynamic> toApiData(ClientFormData data) {
+    return {
+      'full_name': data.name,
+      'phone_number': data.phone,
+      'email': data.email,
+      'client_type': data.clientType,
+      'whatsapp_number': data.whatsapp,
+      'address': data.address,
+      'preferred_contact': data.preferredContact,
+      'notes': data.notes,
+    };
   }
 
   ClientFormData toFormData() => ClientFormData(
@@ -69,20 +79,6 @@ class _ClientItem {
         address: address,
         preferredContact: preferredContact,
         notes: notes,
-      );
-
-  /// Same client (same id / case count) with the edited form values applied.
-  _ClientItem updatedWith(ClientFormData data) => _ClientItem(
-        name: data.name,
-        clientId: clientId,
-        phone: data.phone,
-        caseCount: caseCount,
-        email: data.email,
-        clientType: data.clientType,
-        whatsapp: data.whatsapp,
-        address: data.address,
-        preferredContact: data.preferredContact,
-        notes: data.notes,
       );
 }
 
@@ -97,39 +93,49 @@ class ClientsScreen extends StatefulWidget {
   State<ClientsScreen> createState() => _ClientsScreenState();
 }
 
+
 class _ClientsScreenState extends State<ClientsScreen> {
-  // Replace with real data from your repository / provider later.
-  // (Not const anymore so a client can be added / removed.)
-  final List<_ClientItem> _allClients = [
-    const _ClientItem(
-      name: 'Rafiq Rahman',
-      clientId: 'CL-001',
-      phone: '+880 1711 000111',
-      caseCount: 1,
-    ),
-    const _ClientItem(
-      name: 'Nusrat Traders Ltd',
-      clientId: 'CL-002',
-      phone: '+880 1819 222333',
-      caseCount: 2,
-      clientType: 'Company',
-    ),
-    const _ClientItem(
-      name: 'Sabina Akter',
-      clientId: 'CL-003',
-      phone: '+880 1915 444555',
-      caseCount: 1,
-    ),
-  ];
+  final ClientsService _clientsService = ClientsService();
+
+  final List<_ClientItem> _allClients = [];
 
   final TextEditingController _searchController = TextEditingController();
+
   String _query = '';
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadClients();
+  }
+
+  Future<void> _loadClients() async {
+    try {
+      final response = await _clientsService.fetchClients();
+
+      if (!mounted) return;
+
+      setState(() {
+        _allClients
+          ..clear()
+          ..addAll(response.map(_ClientItem.fromApi));
+        _isLoading = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+
+      setState(() => _isLoading = false);
+      showAppSnackBar(context, 'Unable to load clients: $error');
+    }
+  }
 
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
   }
+
 
   List<_ClientItem> get _filteredClients {
     final query = _query.trim().toLowerCase();
@@ -144,13 +150,17 @@ class _ClientsScreenState extends State<ClientsScreen> {
 
   /// Next free id like CL-004 (based on the highest existing number, so ids
   /// are never reused after a client is removed).
-  String _nextClientId() {
-    int highest = 0;
-    for (final client in _allClients) {
-      final number = int.tryParse(client.clientId.replaceAll('CL-', ''));
-      if (number != null && number > highest) highest = number;
-    }
-    return 'CL-${(highest + 1).toString().padLeft(3, '0')}';
+  Map<String, dynamic> _clientPayload(ClientFormData data) {
+    return {
+      'full_name': data.name,
+      'phone_number': data.phone,
+      'email': data.email,
+      'client_type': data.clientType,
+      'whatsapp_number': data.whatsapp,
+      'address': data.address,
+      'preferred_contact': data.preferredContact,
+      'notes': data.notes,
+    };
   }
 
   // ------------------------------------------------
@@ -169,39 +179,72 @@ class _ClientsScreenState extends State<ClientsScreen> {
     );
   }
 
-  Future<void> _addClient() async {
-    final result = await Navigator.of(context).push<ClientFormData>(
-      MaterialPageRoute(builder: (_) => const AddClientScreen()),
+Future<void> _addClient() async {
+  final result = await Navigator.of(context).push<ClientFormData>(
+    MaterialPageRoute(builder: (_) => const AddClientScreen()),
+  );
+
+  if (!mounted || result == null) return;
+
+  try {
+    final response = await _clientsService.createClient(
+      _clientPayload(result),
     );
-    if (!mounted || result == null) return;
+
+    final newClient = _ClientItem.fromApi(response);
+
+    if (!mounted) return;
 
     setState(() {
-      _allClients.insert(0, _ClientItem.fromFormData(_nextClientId(), result));
+      _allClients.insert(0, newClient);
     });
-    // TODO: create the client in your repository / provider.
 
     showAppSnackBar(context, 'Client added');
-  }
+  } catch (error) {
+    if (!mounted) return;
 
-  Future<void> _editClient(_ClientItem client) async {
-    final result = await Navigator.of(context).push<ClientFormData>(
-      MaterialPageRoute(
-        builder: (_) => EditClientScreen(
-          clientId: client.clientId,
-          initial: client.toFormData(),
-        ),
+    showAppSnackBar(context, 'Unable to add client: $error');
+  }
+}
+
+Future<void> _editClient(_ClientItem client) async {
+  final result = await Navigator.of(context).push<ClientFormData>(
+    MaterialPageRoute(
+      builder: (_) => EditClientScreen(
+        clientId: client.clientId,
+        initial: client.toFormData(),
       ),
+    ),
+  );
+
+  if (!mounted || result == null) return;
+
+  try {
+    final response = await _clientsService.updateClient(
+      client.id,
+      _clientPayload(result),
     );
-    if (!mounted || result == null) return;
+
+    final updatedClient = _ClientItem.fromApi(response);
+
+    if (!mounted) return;
 
     setState(() {
-      final index = _allClients.indexWhere((c) => c.clientId == client.clientId);
-      if (index != -1) _allClients[index] = client.updatedWith(result);
+      final index = _allClients.indexWhere((c) => c.id == client.id);
+
+      if (index != -1) {
+        _allClients[index] = updatedClient;
+      }
     });
-    // TODO: save the updated client to your repository / provider.
 
     showAppSnackBar(context, 'Client updated');
+  } catch (error) {
+    if (!mounted) return;
+
+    showAppSnackBar(context, 'Unable to update client: $error');
   }
+}
+
 
   Future<void> _showClientActions(_ClientItem client) async {
     FocusScope.of(context).unfocus();
@@ -280,12 +323,21 @@ class _ClientsScreenState extends State<ClientsScreen> {
     );
     if (!mounted || confirmed != true) return;
 
-    setState(() {
-      _allClients.removeWhere((c) => c.clientId == client.clientId);
-    });
-    // TODO: delete the client in your repository / provider.
+    try {
+      await _clientsService.deleteClient(client.id);
 
-    showAppSnackBar(context, '${client.name} removed');
+      if (!mounted) return;
+
+      setState(() {
+        _allClients.removeWhere((c) => c.id == client.id);
+      });
+
+      showAppSnackBar(context, '${client.name} removed');
+    } catch (error) {
+      if (!mounted) return;
+
+      showAppSnackBar(context, 'Unable to remove client: $error');
+    }
   }
 
   // ------------------------------------------------
@@ -321,29 +373,35 @@ class _ClientsScreenState extends State<ClientsScreen> {
 
             // Scrollable list
             Expanded(
-              child: clients.isEmpty
-                  ? const _EmptyState()
-                  : ListView.separated(
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: EdgeInsets.fromLTRB(
-                        20,
-                        0,
-                        20,
-                        AppBottomNav.contentBottomSpace(context),
+              child: _isLoading
+                  ? const Center(
+                      child: CircularProgressIndicator(
+                        color: AppColors.textNavy,
                       ),
-                      itemCount: clients.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 8),
-                      itemBuilder: (context, index) {
-                        final client = clients[index];
+                    )
+                  : clients.isEmpty
+                      ? const _EmptyState()
+                      : ListView.separated(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: EdgeInsets.fromLTRB(
+                            20,
+                            0,
+                            20,
+                            AppBottomNav.contentBottomSpace(context),
+                          ),
+                          itemCount: clients.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (context, index) {
+                            final client = clients[index];
 
-                        return _ClientCard(
-                          item: client,
-                          onTap: () => _openDetails(client),
-                          onMenuTap: () => _showClientActions(client),
-                        );
-                      },
-                    ),
+                            return _ClientCard(
+                              item: client,
+                              onTap: () => _openDetails(client),
+                              onMenuTap: () => _showClientActions(client),
+                            );
+                          },
+                        ),
             ),
           ],
         ),
