@@ -1,8 +1,7 @@
-
 from django.http import FileResponse
 from rest_framework import viewsets, permissions
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import NotFound
 
 from .models import Document
 from .serializers import DocumentSerializer
@@ -13,33 +12,18 @@ class DocumentViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        return Document.objects.filter(lawyer=self.request.user)
+        return Document.objects.filter(
+            lawyer=self.request.user
+        ).prefetch_related('cases')
 
     def perform_create(self, serializer):
-        case = serializer.validated_data.get('case')
-        if case and case.lawyer != self.request.user:
-            raise PermissionDenied(
-                "You cannot upload documents to another lawyer's case."
-            )
         serializer.save(lawyer=self.request.user)
-
-    def perform_update(self, serializer):
-        case = serializer.validated_data.get(
-            'case',
-            serializer.instance.case
-        )
-        if case and case.lawyer != self.request.user:
-            raise PermissionDenied(
-                "You cannot move a document to another lawyer's case."
-            )
-        serializer.save()
 
     @action(detail=True, methods=['get'])
     def download(self, request, pk=None):
         document = self.get_object()
 
         if not document.file:
-            from rest_framework.exceptions import NotFound
             raise NotFound("Document file not found.")
 
         return FileResponse(

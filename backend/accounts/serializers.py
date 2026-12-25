@@ -39,7 +39,6 @@ class RegisterSerializer(serializers.ModelSerializer):
         validate_password(attrs['password'])
 
         return attrs
-
     def create(self, validated_data):
 
         validated_data.pop('password2')
@@ -48,6 +47,7 @@ class RegisterSerializer(serializers.ModelSerializer):
 
         user = User.objects.create_user(
             password=password,
+            is_approved=False,
             **validated_data
         )
 

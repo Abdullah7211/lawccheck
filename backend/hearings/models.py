@@ -10,6 +10,8 @@ class Hearing(models.Model):
         related_name='hearings'
     )
 
+    is_case_next_hearing = models.BooleanField(default=False)
+
     hearing_date = models.DateField()
 
     hearing_time = models.TimeField(null=True, blank=True)

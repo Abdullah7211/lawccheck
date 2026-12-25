@@ -20,12 +20,10 @@ class Document(models.Model):
         related_name='documents'
     )
 
-    case = models.ForeignKey(
+    cases = models.ManyToManyField(
         'cases.Case',
-        on_delete=models.CASCADE,
-        related_name='documents',
-        null=True,
-        blank=True
+        blank=True,
+        related_name='linked_documents'
     )
 
     title = models.CharField(max_length=200)

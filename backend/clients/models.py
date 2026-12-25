@@ -14,6 +14,21 @@ class Client(models.Model):
 
     phone_number = models.CharField(max_length=20, blank=True)
 
+    client_type = models.CharField(
+        max_length=20,
+        default='Individual'
+    )
+
+    whatsapp_number = models.CharField(
+        max_length=20,
+        blank=True
+    )
+
+    preferred_contact = models.CharField(
+        max_length=20,
+        default='Phone'
+    )
+
     email = models.EmailField(blank=True)
 
     address = models.TextField(blank=True)
